@@ -121,30 +121,43 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     // Paint only a temporary paper/background patch. Original rules and shading
     // stay visible while old letters are erased during the live text preview.
+    const isActiveDrag=state=>drag===state&&state.phase==='drag'&&!state.suppressPreview&&state.info.doc===app.pdfDoc;
     const preparePaper=async state=>{
       let task=null;
       try{
-        await app.prepareImportedFonts();
-        if(drag!==state||state.phase!=='drag'||state.info.doc!==app.pdfDoc)return false;
-        const doc=await app.loadEditablePdf(),one=await PDFLib.PDFDocument.create(),[page]=await one.copyPages(doc,[state.info.pageNum-1]);one.addPage(page);
+        const doc=await app.loadEditablePdf();
+        if(!isActiveDrag(state))return false;
+        const one=await PDFLib.PDFDocument.create(),[page]=await one.copyPages(doc,[state.info.pageNum-1]);one.addPage(page);
         const match=/^p\d+-(\d+)$/.exec(state.info.id);
         let indices=state.info.record?app.getMergeSourceIndices(state.info.record):match?[+match[1]]:[];
         if(!indices.length){const row=(await app.getPageAnnotationTexts(state.info.pageNum)).find(row=>row.id===state.info.id);indices=row?.sourceItems.map(source=>source.index)||[];}
+        if(!isActiveDrag(state))return false;
         const boxes=app.getOriginalSourceBoxes(state.info.pageNum,indices);
         if(!boxes.length||!app.removeUnderlyingPdfText(one,page,boxes,new Map()))return false;
-        if(drag!==state||state.phase!=='drag')return false;
-        task=pdfjsLib.getDocument({data:await one.save(),cMapUrl:`${app.pdfResourceBase}cmaps/`,cMapPacked:true,standardFontDataUrl:`${app.pdfResourceBase}standard_fonts/`});
-        const pdf=await task.promise,source=await pdf.getPage(1),view=app.pdfViewer.getPageView(state.info.pageNum-1),viewport=view.viewport.clone();
-        const canvas=view.canvas||state.info.element.closest('.page').querySelector('.canvasWrapper canvas'),rect=canvas.getBoundingClientRect(),paper=document.createElement('canvas');
-        paper.width=canvas.width;paper.height=canvas.height;
-        const release=app.smartMerge.enableMergeFrameScheduler();
-        try{await source.render({canvasContext:paper.getContext('2d'),viewport,transform:[paper.width/viewport.width,0,0,paper.height/viewport.height,0,0]}).promise;}finally{release();}
-        if(drag!==state||state.suppressPreview||state.info.doc!==app.pdfDoc)return false;
-        const old=state.g.rect;erase.width=Math.max(1,Math.ceil(old.width*paper.width/rect.width));erase.height=Math.max(1,Math.ceil(old.height*paper.height/rect.height));
+        const data=await one.save();
+        if(!isActiveDrag(state))return false;
+        task=pdfjsLib.getDocument({data,cMapUrl:`${app.pdfResourceBase}cmaps/`,cMapPacked:true,standardFontDataUrl:`${app.pdfResourceBase}standard_fonts/`});
+        const pdf=await task.promise,source=await pdf.getPage(1);
+        if(!isActiveDrag(state))return false;
+        const view=app.pdfViewer.getPageView(state.info.pageNum-1),viewport=view.viewport.clone();
+        const canvas=view.canvas||state.info.element.closest('.page').querySelector('.canvasWrapper canvas');
+        const rect=canvas?.getBoundingClientRect(),old=state.g.rect;
+        if(!rect?.width||!rect.height||!old.width||!old.height)return false;
+        // 直接绘制文字区域背后的表格线和底色，避免整页位图和二次裁剪。
+        erase.width=Math.max(1,Math.ceil(old.width*canvas.width/rect.width));
+        erase.height=Math.max(1,Math.ceil(old.height*canvas.height/rect.height));
+        const x=erase.width/old.width,y=erase.height/old.height;
+        const transform=[x*rect.width/viewport.width,0,0,y*rect.height/viewport.height,
+          (rect.left-old.left)*x,(rect.top-old.top)*y];
         Object.assign(erase.style,{left:`${old.left}px`,top:`${old.top}px`,width:`${old.width}px`,height:`${old.height}px`});
-        erase.getContext('2d').drawImage(paper,(old.left-rect.left)*paper.width/rect.width,(old.top-rect.top)*paper.height/rect.height,old.width*paper.width/rect.width,old.height*paper.height/rect.height,0,0,erase.width,erase.height);
-        return true;
-      }catch(error){console.warn('拖动文字预览未准备完成，松开后仍会更新准确排版。',error);return false;}
+        const release=app.smartMerge.enableMergeFrameScheduler();
+        try{
+          const render=source.render({canvasContext:erase.getContext('2d'),viewport,transform});
+          state.cancelPaper=()=>render.cancel();
+          await render.promise;
+        }finally{state.cancelPaper=null;release();}
+        return isActiveDrag(state);
+      }catch(error){if(isActiveDrag(state))console.warn('拖动文字预览未准备完成，松开后仍会更新准确排版。',error);return false;}
       finally{if(task)await task.destroy().catch(()=>{});}
     };
     const renderPreview=async state=>{
@@ -175,7 +188,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(state.suppressPreview){clearActive();preview.hidden=erase.hidden=overlay.hidden=true;return;}
       position(state.info,state.frame,state.draftG||state.g);
       if(!state.font||!state.paper)return;
-      const key=`${state.frame.width}:${state.frame.height}:${!!state.frame.singleLine}`;
+      const key=`${state.frame.width}:${state.frame.height}:${!!state.frame.singleLine}:${state.frame.alignment}`;
       if(state.layoutKey!==key){
         state.layoutKey=key;
         state.layout={...app.layoutFixedPdfText(state.info.text,state.metric||=app.regionEditor.measure(state.font,state.info.style),state.info.style.fontSize,state.info.style.lineHeight,state.frame.width,state.frame.height,{singleLine:!!state.frame.singleLine,baselineOffset:state.info.style.positionBaseline??state.info.base.baselineOffset}),
@@ -183,6 +196,18 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }
       overlay.dataset.incomplete=state.layout.incomplete?'1':'0';overlay.dataset.multiline=state.layout.lines.length>1?'1':'0';
       void renderPreview(state);
+    };
+    const stopDragPreview=state=>{
+      if(state.paintFrame!=null)cancelAnimationFrame(state.paintFrame);
+      state.cancelPaper?.();
+      state.renderer?.destroy();
+    };
+    const scheduleDragDraw=state=>{
+      if(state.paintFrame!=null)return;
+      state.paintFrame=requestAnimationFrame(()=>{
+        state.paintFrame=null;
+        if(isActiveDrag(state))draw(state);
+      });
     };
     const start=event=>{
       if(!app.regionEditor.canEdit||app.mergeMode||app.unmergeMode)return;
@@ -193,7 +218,6 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(app.smartMerge.running||app.jsonFileInput.dataset.importing)return;
       const state={info:current,g:geometry(current),axis:handle.dataset.axis,x:event.clientX,y:event.clientY,frame:{...current.frame,alignment:'left',...(handle.dataset.axis==='move'?{}:{singleLine:false})},pointer:event.pointerId,moved:false,phase:'drag'};drag=state;
       showEdge(state.axis);handle.setPointerCapture?.(event.pointerId);
-      PDFRegionPreview.create(app,state.info).then(renderer=>{if(drag===state&&state.phase==='drag'){state.renderer=renderer;state.font=renderer.font;draw(state);}else renderer.destroy();}).catch(error=>{if(drag===state)console.warn('准确字形预览未准备完成，暂时保留原文。',error);});
       draw(state);
     };
     const finish=async(event,cancel=false)=>{
@@ -201,8 +225,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(!state||state.phase!=='drag'||event.pointerId!==undefined&&event.pointerId!==state.pointer)return;
       event.preventDefault?.();event.stopImmediatePropagation?.();
       suppressedUntil=Date.now()+300;
-      if(cancel||!state.moved){state.renderer?.destroy();drag=null;preview.hidden=erase.hidden=true;hide();return;}
-      state.phase='commit';state.renderer?.destroy();
+      if(cancel||!state.moved){stopDragPreview(state);drag=null;preview.hidden=erase.hidden=true;hide();return;}
+      state.phase='commit';stopDragPreview(state);
       try{await app.regionEditor[state.axis==='move'?'move':'resize'](state.info,state.frame);}
       catch(error){if(state.info.doc===app.pdfDoc)app.setStatus(`区域调整失败：${error.message}`);}
       finally{if(drag===state){drag=null;preview.hidden=erase.hidden=true;clearActive();current=null;if(state.info.element.isConnected&&state.info.doc===app.pdfDoc)show(state.info.element).catch(console.warn);else hide();}}
@@ -213,9 +237,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(drag.phase!=='drag'||event.pointerId!==drag.pointer)return;
         event.preventDefault();event.stopImmediatePropagation();
         const dx=event.clientX-drag.x,dy=event.clientY-drag.y;drag.moved ||= Math.hypot(dx,dy)>2;
-        if(drag.moved&&!drag.paperTask){const state=drag;state.paperTask=preparePaper(state).then(ready=>{if(drag===state&&state.phase==='drag'){state.paper=ready;draw(state);}});}
+        if(!drag.moved)return;
+        if(!drag.paperTask){
+          const state=drag;
+          state.paperTask=preparePaper(state).then(ready=>{if(isActiveDrag(state)){state.paper=ready;scheduleDragDraw(state);}});
+          PDFRegionPreview.create(app,state.info).then(renderer=>{if(isActiveDrag(state)){state.renderer=renderer;state.font=renderer.font;scheduleDragDraw(state);}else renderer.destroy();}).catch(error=>{if(drag===state)console.warn('准确字形预览未准备完成，暂时保留原文。',error);});
+        }
         if(drag.axis==='move'){const next=movedFrame(drag.info,drag.g,dx,dy);drag.frame=next.frame;drag.draftG=next.geometry;}
-        else {const next=resizedFrame(drag.info,drag.g,drag.axis,dx,dy);drag.frame=next.frame;drag.draftG=next.geometry;}draw(drag);return;
+        else {const next=resizedFrame(drag.info,drag.g,drag.axis,dx,dy);drag.frame=next.frame;drag.draftG=next.geometry;}scheduleDragDraw(drag);return;
       }
       if(overlay.contains(event.target)){if(current)showEdge(actionAt(current,event));return;}
       if(app.regionEditor.editing){hide();return;}
@@ -348,7 +377,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const selectionChanged=()=>{
       if(keyboardQueue.length&&keyboardQueue.some(task=>task.id!==selectionKey())){keyboardEpoch++;keyboardQueue.length=0;clearTimeout(keyboardTimer);keyboardTimer=null;clearKeyboardOutline();notifyKeyboardSettled();}
     };
-    const reset=()=>{keyboardEpoch++;keyboardQueue.length=0;clearKeyboardOutline();clearTimeout(keyboardTimer);keyboardTimer=null;setRegionPointer(null);sequence++;drag?.renderer?.destroy();drag=null;showEdge(null);clearActive();current=null;preview.hidden=erase.hidden=overlay.hidden=true;notifyKeyboardSettled();};
+    const reset=()=>{keyboardEpoch++;keyboardQueue.length=0;clearKeyboardOutline();clearTimeout(keyboardTimer);keyboardTimer=null;setRegionPointer(null);sequence++;if(drag)stopDragPreview(drag);drag=null;showEdge(null);clearActive();current=null;preview.hidden=erase.hidden=overlay.hidden=true;notifyKeyboardSettled();};
     window.addEventListener('resize',reset);
     window.addEventListener('scroll',()=>{if(!keyboardRunning){clearKeyboardOutline();if(keyboardQueue.length)void updateKeyboardOutline();}if(drag?.phase==='drag')finish({},true);else if(drag){clearActive();drag.suppressPreview=true;preview.hidden=erase.hidden=overlay.hidden=true;}else hide();},true);
     return Object.freeze({get dragging(){return !!drag;},get suppressClick(){return !!drag||Date.now()<suppressedUntil;},get keyboardPending(){return keyboardRunning||!!keyboardQueue.length;},reset,selectionChanged,whenKeyboardSettled,clampedFrame,movedFrame});
