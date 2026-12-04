@@ -273,7 +273,13 @@ app.jsonFileInput.addEventListener('change', async e => {
         await app.smartMerge.whenIdle();
       }
       await app.sessionApi?.whenHistoryIdle();
-      await app.regionEditor.whenGeometrySettled(true).catch(()=>{});
+      try{
+        if(app.regionResize.keyboardPending)await app.regionResize.whenKeyboardSettled();
+        await app.regionEditor.whenGeometrySettled(true);
+      }catch(error){
+        app.setStatus('请先完成区域调整，再导入 JSON：'+error.message);
+        return;
+      }
       if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
       const finishHistory=app.sessionApi?.begin('导入 JSON');
       if(app.mergeMode)app.toggleMergeMode();

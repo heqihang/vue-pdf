@@ -211,6 +211,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(current.doc!==app.pdfDoc)return;
       app.invalidateImportedBackground(current.pageNum);
       await app.yieldPdfUi();
+      if(current.doc!==app.pdfDoc)return;
       await app.prepareImportedReplacementLayouts(current.pageNum);
       if (current.doc !== app.pdfDoc) return;
       app.applyImportedTexts(current.pageNum,{deferBackground:true});

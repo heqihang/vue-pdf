@@ -200,16 +200,28 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         busy=false;saveButton.disabled=restoreButton.disabled=false;updateHistory();
       }
     };
-    const save=()=>run(async()=>{
+    const settleEdits=async()=>{
+      const doc=app.pdfDoc;
+      if(app.regionResize.keyboardPending)await app.regionResize.whenKeyboardSettled();
+      await app.regionEditor.whenGeometrySettled(true);
+      if(doc!==app.pdfDoc)throw new Error('PDF 已切换，请在新文件加载完成后重试。');
+    };
+    const save=async()=>{
+      await settleEdits();
+      return run(async()=>{
       await app.yieldPdfUi();const blob=encode(capture(),app.pdfBuffer),url=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=url;link.download=`${app.currentFileName.replace(/\.pdf$/i,'')||'document'}_合并进度.pdfmerge`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
       app.setStatus('已保存全部页面的合并及编辑进度。刷新后点击“恢复页面”上传此文件即可继续。');
     });
-    const restoreFile=file=>run(async()=>{
+    };
+    const restoreFile=async file=>{
+      await settleEdits();
+      return run(async()=>{
       const saved=await decode(file),previous=app.pdfDoc?{state:capture(),pdf:app.pdfBuffer.slice(0)}:null;
       try{await apply(saved,true,true);app.setStatus(`已恢复 · ${saved.state.merges.length} 处合并 · 第 1 页，可继续编辑。`);}
       catch(error){if(previous){try{await apply(previous);}catch(rollback){console.error('原进度恢复失败:',rollback);}}throw error;}
     });
+    };
     const travel=async undo=>{
       if(busy)return false;
       if(app.regionResize.keyboardPending)await app.regionResize.whenKeyboardSettled();
