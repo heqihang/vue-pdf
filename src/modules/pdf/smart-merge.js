@@ -1905,6 +1905,7 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
     const runSmartMerge = async (startPage, endPage) => {
       if(app.locked){setStatus('JSON 导入期间及导入后不能智能合并。');return;}
       if (smartMergeRunning) return;
+      const finishHistory=app.beginHistory('智能合并');
       if (app.mergeMode) toggleMergeMode();
       if (app.unmergeMode) toggleUnmergeMode();
       smartMergeRunning = true;
@@ -2077,6 +2078,7 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
         updateImportJsonBtn();
         updateUnmergeBtn();
         smartMergeRunning = false;
+        finishHistory?.();
         for(const resolve of idleWaiters)resolve();
         idleWaiters.clear();
         smartMergeBtn.disabled = !!app.locked;

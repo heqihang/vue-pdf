@@ -9,8 +9,7 @@ export const PDFRegionPreview = Object.freeze({create: async (app, info) => {
   const font = await app.getPdfVectorFont(doc, new Map(), info.family,
     info.base.fontWeight || info.record?.fontWeight || 'normal', info.record?.fontStyle || 'normal',
     {text: info.text + '...', originalFontName: info.base.originalFontName || info.record?.originalFontName});
-  const worker = new pdfjsLib.PDFWorker();
-  let disposed = false, task = null, renderTask = null, contents = null;
+  let worker = null, disposed = false, task = null, renderTask = null, contents = null;
   return Object.freeze({font,
     async render(layout, scale) {
       if (disposed) return null;
@@ -30,6 +29,7 @@ export const PDFRegionPreview = Object.freeze({create: async (app, info) => {
       contents = next;
       const bytes = await doc.save();
       if (disposed) return null;
+      worker ||= new pdfjsLib.PDFWorker();
       const own = pdfjsLib.getDocument({data:bytes, worker,
         cMapUrl:`${app.pdfResourceBase}cmaps/`, cMapPacked:true,
         standardFontDataUrl:`${app.pdfResourceBase}standard_fonts/`});
@@ -48,14 +48,18 @@ export const PDFRegionPreview = Object.freeze({create: async (app, info) => {
           await renderTask.promise;
         } finally { renderTask = null;release(); }
         return disposed ? null : canvas;
-      } finally { if (task === own) task = null;await own.destroy().catch(()=>{}); }
+      } finally {
+        await own.destroy().catch(()=>{});
+        task = null;
+        if (disposed) worker?.destroy();
+      }
     },
     destroy() {
       if (disposed) return;
       disposed = true;
       renderTask?.cancel();
-      const pending = task;task = null;
-      Promise.resolve(pending?.destroy()).catch(()=>{}).finally(()=>worker.destroy());
+      // Let the active render release its loading task before destroying the worker.
+      if (!task) worker?.destroy();
     }
   });
 }});

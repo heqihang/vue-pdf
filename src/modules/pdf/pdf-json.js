@@ -265,13 +265,17 @@ app.jsonFileInput.addEventListener('change', async e => {
         e.target.value = '';
         return;
       }
+      if(app.jsonFileInput.dataset.importing){e.target.value='';app.setStatus('当前 JSON 正在导入，请稍候。');return;}
       const sequence=++jsonImportSequence,sourceDoc=app.pdfDoc;
       e.target.value='';
       if(app.smartMerge.running){
         app.setStatus('已选择 JSON，智能合并完成后将自动导入…');
         await app.smartMerge.whenIdle();
       }
+      await app.sessionApi?.whenHistoryIdle();
+      await app.regionEditor.whenGeometrySettled(true).catch(()=>{});
       if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
+      const finishHistory=app.sessionApi?.begin('导入 JSON');
       if(app.mergeMode)app.toggleMergeMode();
       if(app.unmergeMode)app.toggleUnmergeMode();
       app.mergeApi.mergeSelecting=false;
@@ -281,6 +285,7 @@ app.jsonFileInput.addEventListener('change', async e => {
       app.jsonFileInput.dataset.importing = String(sequence);
       app.updateUnmergeBtn();
       reader.onload = async () => {
+        let committed=false;
         const previousUnmergeLocked = app.mergeApi.unmergeLocked, previous = new Map(importedTexts), previousFonts = app.fontSettings.snapshot(), previousRecords = app.mergeRecords.map(record => [record, record.mergedText]);
         try {
           if (app.pdfDoc!==sourceDoc||sequence !== jsonImportSequence) return;
@@ -308,8 +313,15 @@ app.jsonFileInput.addEventListener('change', async e => {
           if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
           await app.prepareImportedReplacementLayouts();
           if (app.pdfDoc !== sourceDoc || sequence !== jsonImportSequence) return;
-          const count = applyImportedTexts();
+          let count = applyImportedTexts(undefined,{deferBackground:true});
+          // Commit the JSON to every merge, even when PDF.js has not rendered its page.
+          for(const record of app.mergeRecords){
+            if(!importedTexts.has(record.dataId))continue;
+            const text=importedTexts.get(record.dataId);
+            if(record.mergedText!==text){record.mergedText=text;count++;}
+          }
           app.mergeApi.unmergeLocked = true;
+          committed=true;
           let previewError=null;
           try{await app.refreshImportedPageBackgrounds();}catch(error){previewError=error;console.warn('PDF预览未更新，JSON替换结果已保留:',error);}
           if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.setStatus(`📥 已导入 JSON · 更新 ${count} 处文本${app.fontSettings.enabled?' · 字体已应用到全部页面':''}${previewError?'（PDF预览未完成）':''}`);
@@ -325,6 +337,7 @@ app.jsonFileInput.addEventListener('change', async e => {
           }
           console.error('JSON 导入失败:', err);
         } finally {
+        finishHistory?.(committed);
         if(app.jsonFileInput.dataset.importing===String(sequence)){
           delete app.jsonFileInput.dataset.importing;
           if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.updateUnmergeBtn();
@@ -333,6 +346,7 @@ app.jsonFileInput.addEventListener('change', async e => {
         }
       };
       reader.onerror = () => {
+        finishHistory?.(false);
         if(app.jsonFileInput.dataset.importing!==String(sequence))return;
         delete app.jsonFileInput.dataset.importing;
         app.updateUnmergeBtn();
@@ -347,7 +361,7 @@ const assignPageElementIds = (pageDiv, pageNum) => {
       const elements = [...pageDiv.querySelectorAll('*')];
       const usedIds = new Set([pageDiv.getAttribute('data-id'), ...elements.map(el => el.getAttribute('data-id')).filter(Boolean)]);
       for (const el of elements) {
-        if (el.getAttribute('data-id')) continue;
+        if (el.getAttribute('data-id') || el.classList.contains('merge-selection-fragment')) continue;
         const annotationId = el.getAttribute('data-annotation-id');
         const tag = el.tagName.toLowerCase();
         const siblings = [...(el.parentElement?.children || el.parentNode?.children || [])].filter(item => item.tagName === el.tagName);
@@ -360,7 +374,7 @@ const assignPageElementIds = (pageDiv, pageNum) => {
       }
     };
 
-const isPlainContentElement = el => !el.classList.contains('endOfContent') && !el.classList.contains('edit-cover') && !el.classList.contains('merge-select-rect') && !el.classList.contains('element-json-replacement') && !el.children.length;
+const isPlainContentElement = el => !el.classList.contains('merge-selection-fragment') && !el.classList.contains('endOfContent') && !el.classList.contains('edit-cover') && !el.classList.contains('merge-select-rect') && !el.classList.contains('element-json-replacement') && !el.children.length;
 
 const getPageAnnotationTexts = async pageNum => {
       if (pageAnnotationTextCache.has(pageNum)) return pageAnnotationTextCache.get(pageNum).promise;

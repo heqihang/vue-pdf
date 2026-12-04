@@ -42,7 +42,15 @@ watch(() => props.open, async open => {
                 <tr><td><kbd>Ctrl</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></td><td>缩小 / 增加高度，每次 1px，上边保持固定</td></tr>
                 <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + 方向键</td><td>调整宽高，每次 10px</td></tr>
             </tbody></table>
-            <p>键盘调整时边框实时变化，停止操作 1 秒后统一更新文字。预览模式只读。</p>
+            <p>移动或拉伸时边框即时变化；连续操作停手满 1 秒后更新正式页面，期间所有移动和拉伸合计记为一步，可整体撤销或重做。预览模式只读。</p>
+        </section>
+        <section aria-labelledby="shortcutHistoryTitle">
+            <h3 id="shortcutHistoryTitle">撤销与重做</h3>
+            <table><thead><tr><th scope="col">快捷键</th><th scope="col">功能</th></tr></thead><tbody>
+                <tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td><td>上一步：撤销上一次编辑</td></tr>
+                <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> 或 <kbd>Ctrl</kbd> + <kbd>Y</kbd></td><td>下一步：重做最近撤销的编辑</td></tr>
+            </tbody></table>
+            <p>macOS：使用 ⌘ + Z 撤销，⌘ + Shift + Z 重做。输入框和弹窗内保留原有键盘行为。</p>
         </section>
         <section aria-labelledby="shortcutZoomTitle">
             <h3 id="shortcutZoomTitle">页面缩放</h3>

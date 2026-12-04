@@ -167,7 +167,76 @@ const hasOriginalMergeLines = record => record.originalLines?.length > 0 && reco
 
 const getMergeDisplayText = record => hasOriginalMergeLines(record) ? record.originalLines.join('\n') : record.mergedText;
 
+// The canvas already paints these glyphs. Keep their original PDF.js positions
+// for hit testing instead of laying the merged paragraph out a second time.
+const placeMergeSelection = (span, record) => {
+      const layer = span.parentElement;
+      if (!layer) return false;
+      const saved = [];
+      const collect = entry => {
+        saved.push(...(entry.savedSpans || []));
+        for (const absorbed of entry.absorbedMergeRecords || []) collect(absorbed);
+      };
+      collect(record);
+      if (!saved.length) return false;
+      const layerStyle = getComputedStyle(layer), frameStyle = getComputedStyle(span);
+      const width = parseFloat(layerStyle.width), height = parseFloat(layerStyle.height);
+      const left = parseFloat(span.style.left) + parseFloat(frameStyle.borderLeftWidth || '0');
+      const top = parseFloat(span.style.top) + parseFloat(frameStyle.borderTopWidth || '0');
+      const coordinate = (value, extent) => /^-?[\d.]+(?:%|px)$/.test(value)
+        ? parseFloat(value) * (value.endsWith('%') ? extent / 100 : 1) : NaN;
+      const fragments = saved.map(source => {
+        const fragment = document.createElement('i');
+        fragment.style.cssText = source.style;
+        const x = coordinate(fragment.style.left, width), y = coordinate(fragment.style.top, height);
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !fragment.style.fontSize) return null;
+        fragment.className = 'merge-selection-fragment';
+        fragment.textContent = source.textContent;
+        Object.assign(fragment.style, {left: `${x-left}px`, top: `${y-top}px`});
+        return {fragment, x, y};
+      });
+      if (fragments.some(item => !item)) return false;
+      // Keep visual reading order, including absorbed merges. Tiny baseline
+      // differences within a line should not put trailing glyphs first.
+      const tolerance = Math.max(1, (parseFloat(frameStyle.fontSize) || 10) * .3);
+      fragments.sort((a,b) => a.y-b.y);
+      const rows = [];
+      for (const item of fragments) {
+        const row = rows.at(-1);
+        if (row && item.y-row.y <= tolerance) row.items.push(item);
+        else rows.push({y:item.y, items:[item]});
+      }
+      const nodes = [];
+      const separator = lineBreak => {
+        const el = document.createElement(lineBreak ? 'br' : 'i');
+        el.className = 'merge-selection-fragment';
+        el.style.cssText = 'position:static;font-size:0;line-height:0';
+        if (!lineBreak) el.textContent = '\u00a0';
+        return el;
+      };
+      for (const row of rows) {
+        if (nodes.length) nodes.push(separator(true));
+        row.items.sort((a,b) => a.x-b.x);
+        let previous = '';
+        for (const {fragment} of row.items) {
+          const value = fragment.textContent;
+          if (previous && !/\s$/.test(previous) && !/^\s/.test(value) &&
+              joinMergedTextParts([previous,value]).startsWith(cleanTextForMatch(previous)+' ')) nodes.push(separator(false));
+          nodes.push(fragment);
+          previous = value;
+        }
+      }
+      span.replaceChildren(...nodes);
+      // Selection fragments use <br>, which textContent does not count as a newline.
+      span.dataset.mergeSelection = String(rows.length);
+      return true;
+    };
+
 const restoreOriginalMergeLines = (span, record) => {
+      if (span.dataset.mergeSelection) {
+        delete span.dataset.mergeSelection;
+        span.textContent = getMergeDisplayText(record);
+      }
       if (record.mergedText === record._initialText && !app.fontSettings.enabled && !app.regionEditor.has(record.dataId)) app.markTextOverflow(span, null);
       if (record.replacementFixed && (record.mergedText !== record._initialText || app.fontSettings.enabled || app.regionEditor.has(record.dataId))) { fitMergedSpanText(span);return; }
       if (record.replacementFlow) {
@@ -194,6 +263,7 @@ const restoreOriginalMergeLines = (span, record) => {
       if (!hasOriginalMergeLines(record)) {
         delete span.dataset.originalLines;
         span.style.textAlign = record.textAlign || 'left';
+        if (record.preserveSourceAppearance && unchanged) placeMergeSelection(span, record);
         return;
       }
       const scale = app.getPageScale(record.pageNum),
@@ -227,6 +297,7 @@ const restoreOriginalMergeLines = (span, record) => {
         });
         if (span.style.setProperty) span.style.setProperty('--merge-frame-width', `${1 / pixelRatio}px`);
         else span.style['--merge-frame-width'] = `${1 / pixelRatio}px`;
+        placeMergeSelection(span, record);
         return;
       }
       span.style.width = `${visualWidth}px`;
@@ -472,7 +543,7 @@ document.addEventListener('mouseup', async e => {
       }
     });
 
-const performMerge = async (selectedSpans, pageNum, textLayer, layerRect, rectLeft, rectTop, rectWidth, rectHeight, absorbedMergeIndices, options) => {
+const performMergeImpl = async (selectedSpans, pageNum, textLayer, layerRect, rectLeft, rectTop, rectWidth, rectHeight, absorbedMergeIndices, options) => {
       if(unmergeLocked||app.jsonFileInput.dataset.importing)return false;
       options = options || {};
       const scale = app.getPageScale(pageNum);
@@ -569,11 +640,11 @@ const performMerge = async (selectedSpans, pageNum, textLayer, layerRect, rectLe
       for (const s of selectedSpans) {
         spanIndices.push(s.index);
         // 清理 span 文本中的控制字符和不可见字符
-        const cleanText = cleanTextForMatch(s.span.textContent);
+        const existingMerge = s.span.classList.contains('is-merged') && mergeRecords.find(record => record.mergedSpan === s.span);
+        const cleanText = cleanTextForMatch(existingMerge?.mergedText ?? s.span.textContent);
         if (cleanText) mergedTextParts.push(cleanText);
         if (s.span.classList.contains('is-merged')) {
-          const record = mergeRecords.find(record => record.mergedSpan === s.span);
-          if (record) sourceIndices.push(...getMergeSourceIndices(record));
+          if (existingMerge) sourceIndices.push(...getMergeSourceIndices(existingMerge));
         } else {
           let sourceIndex = parseInt(s.span.dataset.sourceIndex, 10);
           if (!(sourceIndex > 0)) sourceIndex = s.index + 1;
@@ -762,6 +833,12 @@ const performMerge = async (selectedSpans, pageNum, textLayer, layerRect, rectLe
       return true;
     };
 
+const performMerge = async (...args) => {
+      const finish=app.sessionApi?.begin('合并');
+      try{return await performMergeImpl(...args);}
+      finally{finish?.();}
+    };
+
 const clearMergeArtifacts = pageNum => {
       const root = pageNum ? app.getPageDiv(pageNum) : app.viewerDiv;
       if (!root) return;
@@ -849,7 +926,7 @@ const toggleUnmergeMode = () => {
 
 app.unmergeBtn.addEventListener('click', toggleUnmergeMode);
 
-const unmergeRecord = rec => {
+const unmergeRecordImpl = rec => {
       if(unmergeLocked||app.jsonFileInput.dataset.importing)return false;
       const idx = mergeRecords.indexOf(rec);
       if (idx < 0) return false;
@@ -900,6 +977,12 @@ const unmergeRecord = rec => {
       app.invalidateImportedBackground();
       if (app.importedTexts.size || app.fontSettings.enabled || app.regionEditor.size) app.applyImportedTexts(rec.pageNum);
       return true;
+    };
+
+const unmergeRecord = rec => {
+      const finish=app.sessionApi?.begin('取消合并');
+      try{return unmergeRecordImpl(rec);}
+      finally{finish?.();}
     };
 
 const findMergeAtClick = e => {
@@ -958,6 +1041,7 @@ smartMerge = PDFSmartMerge.create({ scope,
         return unmergeMode;
       },
       byId: app.byId,
+      beginHistory:label=>app.sessionApi?.begin(label),
       viewerContainer: app.viewerContainer,
       pageTextLayerRefreshTasks: app.pageTextLayerRefreshTasks,
       getLoadedPdfFont: app.getLoadedPdfFont,

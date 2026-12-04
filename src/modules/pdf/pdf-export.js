@@ -101,12 +101,12 @@ const drawPlainImportedEdit = async (pdfLibDoc, pages, edit, fontCache, imageCac
       if (!page || !bounds) return false;
       const sourceSize = Math.max(1, Math.hypot(item.transform[0], item.transform[1]), Math.hypot(item.transform[2], item.transform[3]), Math.abs(item.height || 0));
       const size = edit.replacementLayout?.fontSize ?? sourceSize;
-      const text = app.normalizePdfVectorText(edit.newText);
+      const text = app.normalizePdfVectorText(edit.replacementLayout?.text ?? edit.newText);
       const font = await app.getPdfVectorFont(pdfLibDoc, fontCache, edit.fontFamily, edit.fontWeight, edit.fontStyle, {
         page,
         originalFontName: edit.originalFontName,
         strokeWidth: edit.replacementLayout?.fontStrokeWidthPt,
-        text: text + '...'
+        text: [text, ...(edit.replacementLayout?.lines || []), '...'].join('\n')
       });
       if (!app.canEncodePdfVectorText(font, text)) throw new Error(`原字体无法写入替换文字：${edit.dataId}`);
       if (Math.abs(item.transform[1])>.01 || Math.abs(item.transform[2])>.01) {
@@ -165,8 +165,9 @@ const generateEditedPdf = async (options={}) => {
       // 截图后重复嵌入，造成文件从几百 KB 膨胀到几十 MB。
       const editedMerges = app.mergeApi.mergeRecords.filter(merge => {
         if(onlyPage&&merge.pageNum!==onlyPage)return false;
-        const initialText = merge._initialText == null ? merge.mergedText : merge._initialText;
-        return app.fontSettings.enabled || app.regionEditor.has(merge.dataId) || !!merge.replacementFlow || String(merge.mergedText == null ? '' : merge.mergedText) !== String(initialText == null ? '' : initialText);
+        const initialText = merge._initialText ?? merge.mergedText;
+        const text = app.importedTexts.get(merge.dataId) ?? merge.mergedText;
+        return app.fontSettings.enabled || app.regionEditor.has(merge.dataId) || !!merge.replacementFlow || String(text ?? '') !== String(initialText ?? '');
       });
       if (editedMerges.length === 0 && plainImportedEdits.length === 0) return null;
 
@@ -261,11 +262,12 @@ const generateEditedPdf = async (options={}) => {
 
         // 优先写入真正的 PDF 文本对象，使修改内容可以选择、复制和搜索。
         try {
+          // Offscreen merged regions may not have a rendered span yet; JSON is authoritative.
+          const vectorText = app.normalizePdfVectorText(app.importedTexts.get(merge.dataId) ?? merge.mergedText);
           const vectorFont = await app.getPdfVectorFont(pdfLibDoc, fontCache, fontFamily, app.inferFontWeight(merge.originalFontName, merge.fontWeight), merge.fontStyle || 'normal', {
             page,
-            originalFontName: merge.replacementFontName || merge.originalFontName, strokeWidth: merge.fontStrokeWidthPt, text: merge.mergedText + '...'
+            originalFontName: merge.replacementFontName || merge.originalFontName, strokeWidth: merge.fontStrokeWidthPt, text: [vectorText, ...(merge.replacementFixed?.lines || []), '...'].join('\n')
           });
-          const vectorText = app.normalizePdfVectorText(merge.mergedText);
           if (app.canEncodePdfVectorText(vectorFont, vectorText)) {
             const preferredFontSizePt = merge.fontSizePt * fitScale;
             let preferredLineHeightPt = merge.lineHeightPt * fitScale;
@@ -388,6 +390,9 @@ app.downloadBtn.addEventListener('click', async () => {
       }
       try {
         const sourceDoc=app.pdfDoc;
+        if(app.regionResize.keyboardPending)await app.regionResize.whenKeyboardSettled();
+        await app.regionEditor.whenGeometrySettled(true);
+        if(sourceDoc!==app.pdfDoc)return;
         app.setStatus('📦 正在生成 PDF...');
         if (app.mergeApi.mergeRecords.length > 0 || app.importedTexts.size > 0 || app.fontSettings.enabled || app.regionEditor.size) {
           const preview=await app.buildImportedBackground();

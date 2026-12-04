@@ -984,7 +984,7 @@ const getReplacementPolicyVectorFont = async (doc,cache,text,weight,style) => {
       await prepareReplacementSubsetCorpus();
       const newSong=replacementPolicyFonts.get('nsimsun');
       const chosen=new Map(),groups=new Map();
-      for(const character of new Set(app.normalizePdfVectorText(text).replace(/\n/g,''))){
+      for(const character of new Set(app.normalizePdfVectorText(text).replace(/\n/g,' '))){
         const candidates=getPolicyCandidates(isReplacementHan(character)?'chinese':'other');
         const font=candidates.find(font=>fontCoversText(font,character));
         if(!font)throw new Error(`替换字库缺少字符 U+${character.codePointAt(0).toString(16).toUpperCase()}，完整文字已保留。`);
@@ -995,7 +995,7 @@ const getReplacementPolicyVectorFont = async (doc,cache,text,weight,style) => {
       if([...vectors.values()].some(font=>!font))throw new Error('无法准备统一替换字库。');
       const runs=value=>{
         const output=[];
-        for(const character of value){const font=vectors.get(chosen.get(character));if(!font)throw new Error('替换字体的字符集合发生变化。');if(output.at(-1)?.font===font)output.at(-1).text+=character;else output.push({font,text:character});}
+        for(const character of value){const font=vectors.get(chosen.get(character));if(!font)throw new Error('替换字体的字符集合发生变化：U+'+character.codePointAt(0).toString(16).toUpperCase());if(output.at(-1)?.font===font)output.at(-1).text+=character;else output.push({font,text:character});}
         return output;
       };
       const fonts=[...vectors.values()];

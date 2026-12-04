@@ -33,6 +33,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return values.every(Number.isFinite)&&Math.abs(values[0]*values[3]-values[1]*values[2])>.00001?values:[1,0,0,1,0,0];
     };
     const geometry=info=>{
+      if(info.liveGeometry)return info.liveGeometry;
       const sourceRect=info.element.getBoundingClientRect(),m=info.boundaryMatrix||matrix(info.element),source=info.boundarySourceFrame||info.frame,w=source.width*info.scale,h=source.height*info.scale;
       const xs=[0,m[0]*w,m[2]*h,m[0]*w+m[2]*h],ys=[0,m[1]*w,m[3]*h,m[1]*w+m[3]*h];
       const origin={x:sourceRect.left-Math.min(...xs)+(info.boundaryShift?.x||0),y:sourceRect.top-Math.min(...ys)+(info.boundaryShift?.y||0)};
@@ -70,19 +71,20 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       overlay.dataset.incomplete=info.element.dataset.textOverflow==='1'?'1':'0';
       overlay.dataset.multiline=info.element.dataset.regionLines==='1'?'0':'1';
       info.element.dataset.regionOverlayActive='1';
-      overlay.dataset.dragging=drag?.moved?'1':'0';
-      if(drag?.moved)info.element.dataset.regionOverlayDragging='1';else delete info.element.dataset.regionOverlayDragging;
+      const drawing=drag?.moved||!!info.liveGeometry;
+      overlay.dataset.dragging=drawing?'1':'0';
+      if(drawing)info.element.dataset.regionOverlayDragging='1';else delete info.element.dataset.regionOverlayDragging;
       overlay.hidden=false;
     };
     const clearActive=()=>{boundaryObserver.disconnect();current?.element.removeAttribute('data-region-overlay-active');current?.element.removeAttribute('data-region-overlay-dragging');};
-    const hide=()=>{if(drag)return;setRegionPointer(null);showEdge(null);clearActive();current=null;sequence++;overlay.hidden=true;};
+    const hide=()=>{if(drag)return;setRegionPointer(null);showEdge(null);clearActive();current=null;sequence++;preview.hidden=erase.hidden=overlay.hidden=true;};
     const show=async (element,event)=>{
       if(!app.regionEditor.canEdit||app.mergeMode||app.unmergeMode){hide();return;}
       if(drag||app.regionEditor.editing||!app.pdfDoc||!keyboardOutline.hidden)return;
       if(current?.element===element&&element.isConnected&&Math.abs(current.scale-app.getPageScale(current.pageNum))<.0001){sequence++;position(current);showEdge(actionAt(current,event));return;}
       const own=++sequence,info=await app.regionEditor.resolve(element);
       if(!info||own!==sequence||drag||app.regionEditor.editing||!app.regionEditor.canEdit)return;
-      clearActive();current=info;boundaryObserver.observe(element,{attributes:true,attributeFilter:['data-text-overflow','data-region-lines','data-region-selected']});position(info);showEdge(actionAt(info,event));
+      clearActive();preview.hidden=erase.hidden=true;current=info;boundaryObserver.observe(element,{attributes:true,attributeFilter:['data-text-overflow','data-region-lines','data-region-selected']});position(info);showEdge(actionAt(info,event));
     };
     const shiftFrame=(info,dx,dy)=>{
       const t=app.pdfViewer.getPageView(info.pageNum-1).viewport.transform||[info.scale,0,0,-info.scale,0,0];
@@ -168,8 +170,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           const key=state.layoutKey,layout=state.layout;
           const canvas=await state.renderer.render(layout,state.info.scale);
           if(!canvas||drag!==state||state.phase!=='drag'||state.suppressPreview)return;
-          // 慢帧不能覆盖更晚的尺寸；始终只显示最新的准确字形。
-          if(key!==state.layoutKey)continue;
+          // 拖动持续产生新尺寸时也显示已完成的一帧，下一帧直接追上最新尺寸。
           const border=state.info.element.dataset.regionSelected==='1'?2:1;
           Object.assign(clip.style,{inset:`${frameTopGap-border}px ${-border}px ${-border}px`});
           Object.assign(preview.style,{top:'0',height:`${layout.height*state.info.scale}px`});
@@ -187,7 +188,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const draw=state=>{
       if(state.suppressPreview){clearActive();preview.hidden=erase.hidden=overlay.hidden=true;return;}
       position(state.info,state.frame,state.draftG||state.g);
-      if(!state.font||!state.paper)return;
+      if(!state.moved||!state.font||!state.paper)return;
       const key=`${state.frame.width}:${state.frame.height}:${!!state.frame.singleLine}:${state.frame.alignment}`;
       if(state.layoutKey!==key){
         state.layoutKey=key;
@@ -217,7 +218,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       event.preventDefault();event.stopImmediatePropagation();
       if(app.smartMerge.running||app.jsonFileInput.dataset.importing)return;
       const state={info:current,g:geometry(current),axis:handle.dataset.axis,x:event.clientX,y:event.clientY,frame:{...current.frame,alignment:'left',...(handle.dataset.axis==='move'?{}:{singleLine:false})},pointer:event.pointerId,moved:false,phase:'drag'};drag=state;
+      preview.hidden=erase.hidden=true;
       showEdge(state.axis);handle.setPointerCapture?.(event.pointerId);
+          state.paperTask=preparePaper(state).then(ready=>{if(isActiveDrag(state)){state.paper=ready;scheduleDragDraw(state);}});
+          PDFRegionPreview.create(app,state.info).then(renderer=>{if(isActiveDrag(state)){state.renderer=renderer;state.font=renderer.font;scheduleDragDraw(state);}else renderer.destroy();}).catch(error=>{if(drag===state)console.warn('准确字形预览未准备完成，暂时保留原文。',error);});
       draw(state);
     };
     const finish=async(event,cancel=false)=>{
@@ -226,10 +230,17 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       event.preventDefault?.();event.stopImmediatePropagation?.();
       suppressedUntil=Date.now()+300;
       if(cancel||!state.moved){stopDragPreview(state);drag=null;preview.hidden=erase.hidden=true;hide();return;}
-      state.phase='commit';stopDragPreview(state);
+      state.phase='commit';stopDragPreview(state);drag=null;
+      const committed={...state.info,frame:state.frame,liveGeometry:frameGeometry(state.info,state.frame,state.draftG||state.g)};
+      current=committed;position(committed);showEdge(state.axis);
       try{await app.regionEditor[state.axis==='move'?'move':'resize'](state.info,state.frame);}
-      catch(error){if(state.info.doc===app.pdfDoc)app.setStatus(`区域调整失败：${error.message}`);}
-      finally{if(drag===state){drag=null;preview.hidden=erase.hidden=true;clearActive();current=null;if(state.info.element.isConnected&&state.info.doc===app.pdfDoc)show(state.info.element).catch(console.warn);else hide();}}
+      catch(error){if(state.info.doc===app.pdfDoc)app.setStatus('区域调整失败：'+error.message);}
+      finally{
+        if(!drag&&current===committed){
+          preview.hidden=erase.hidden=true;clearActive();current=null;
+          if(state.info.element.isConnected&&state.info.doc===app.pdfDoc)show(state.info.element,event).catch(console.warn);else hide();
+        }
+      }
     };
     document.addEventListener('pointerdown',start,true);
     document.addEventListener('pointermove',event=>{
@@ -238,11 +249,6 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         event.preventDefault();event.stopImmediatePropagation();
         const dx=event.clientX-drag.x,dy=event.clientY-drag.y;drag.moved ||= Math.hypot(dx,dy)>2;
         if(!drag.moved)return;
-        if(!drag.paperTask){
-          const state=drag;
-          state.paperTask=preparePaper(state).then(ready=>{if(isActiveDrag(state)){state.paper=ready;scheduleDragDraw(state);}});
-          PDFRegionPreview.create(app,state.info).then(renderer=>{if(isActiveDrag(state)){state.renderer=renderer;state.font=renderer.font;scheduleDragDraw(state);}else renderer.destroy();}).catch(error=>{if(drag===state)console.warn('准确字形预览未准备完成，暂时保留原文。',error);});
-        }
         if(drag.axis==='move'){const next=movedFrame(drag.info,drag.g,dx,dy);drag.frame=next.frame;drag.draftG=next.geometry;}
         else {const next=resizedFrame(drag.info,drag.g,drag.axis,dx,dy);drag.frame=next.frame;drag.draftG=next.geometry;}scheduleDragDraw(drag);return;
       }
@@ -257,7 +263,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     document.addEventListener('pointerleave',()=>{if(!drag)hide();});
     document.addEventListener('pointerup',event=>finish(event),true);
     document.addEventListener('pointercancel',event=>finish(event,true),true);
-    // 仅累计键盘操作；最后一次按键/松键满 1 秒后计算最终框并渲染一次。
+    // 每个有效按键独立入历史；同一帧的连续输入可共用一次 PDF 绘制。
     const selectionKey=()=>app.regionEditor.selected?.dataset.id?.replace(/-replacement$/, '');
     const keyboardQueue=[],keyboardWaiters=new Set();
     const notifyKeyboardSettled=()=>{
@@ -268,17 +274,17 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const keyboardOutline=document.createElement('div');
     keyboardOutline.className='region-keyboard-outline';keyboardOutline.hidden=true;
     document.body.append(keyboardOutline);
-    let keyboardBase=null,keyboardResolving=false,keyboardOutlineSource=null,keyboardVisualEpoch=0;
+    let keyboardBase=null,keyboardResolving=false,keyboardOutlineSource=null,keyboardVisualEpoch=0,keyboardPaint=null;
     const clearKeyboardOutline=()=>{
-      keyboardVisualEpoch++;keyboardBase=null;
+      keyboardVisualEpoch++;keyboardBase=null;keyboardPaint=null;
       keyboardOutlineSource?.removeAttribute('data-region-keyboard-active');keyboardOutlineSource=null;
       keyboardOutline.hidden=true;
     };
-    let keyboardRunning=false,keyboardEpoch=0,keyboardTimer=null,lastKeyboardInput=0;
+    let keyboardRunning=false,keyboardEpoch=0,keyboardFrame=null;
     const keyboardAllowed=()=>app.regionEditor.canEdit&&!app.mergeMode&&!app.unmergeMode&&!app.smartMerge.running&&!app.jsonFileInput.dataset.importing;
     const scheduleKeyboard=()=>{
-      clearTimeout(keyboardTimer);
-      keyboardTimer=setTimeout(()=>{keyboardTimer=null;void runKeyboard();},Math.max(0,1000-(Date.now()-lastKeyboardInput)));
+      if(keyboardRunning||keyboardFrame!=null)return;
+      keyboardFrame=requestAnimationFrame(()=>{keyboardFrame=null;void runKeyboard();});
     };
     const frameGeometry=(info,frame,g)=>{
       const [a,b,c,d]=g.m,w=frame.width*info.scale,h=frame.height*info.scale;
@@ -287,18 +293,19 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return {...g,rect:{left,top,right,bottom,width:right-left,height:bottom-top}};
     };
     const keyboardDraft=(info,g,tasks)=>{
-      let frame={...info.frame},resizing=false;
+      let frame={...info.frame};const steps=[];
       for(const task of tasks){
         const draft={...info,frame};
         let next;
         if(task.resize){
           const axis=task.x?'x':'y',delta=task.x||task.y;
           const dx=(axis==='x'?g.m[0]:g.m[2])*delta,dy=(axis==='x'?g.m[1]:g.m[3])*delta;
-          next=resizedFrame(draft,g,axis,dx,dy);resizing=true;
+          next=resizedFrame(draft,g,axis,dx,dy);
         }else next=movedFrame(draft,g,task.x,task.y);
         frame=next.frame;g=frameGeometry(info,frame,next.geometry);
+        steps.push({frame,moving:!task.resize});
       }
-      return {frame,g,resizing};
+      return {frame,g,steps};
     };
     const updateKeyboardOutline=async()=>{
       if(!keyboardQueue.length||!keyboardAllowed()||drag){clearKeyboardOutline();return;}
@@ -320,6 +327,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(!base||!element)return;
       const tasks=keyboardQueue.filter(task=>task.id===id&&task.doc===doc&&task.epoch===epoch);
       const {frame,g}=keyboardDraft({...base.info,element},base.g,tasks);
+      drawKeyboardOutline(base,element,frame,g);
+    };
+    const drawKeyboardOutline=(base,element,frame,g)=>{
       if(keyboardOutlineSource!==element){keyboardOutlineSource?.removeAttribute('data-region-keyboard-active');keyboardOutlineSource=element;}
       element.dataset.regionKeyboardActive='1';
       Object.assign(keyboardOutline.style,{left:`${g.origin.x-g.m[2]*frameTopGap}px`,top:`${g.origin.y-g.m[3]*frameTopGap}px`,width:`${frame.width*base.info.scale}px`,height:`${frame.height*base.info.scale+frameTopGap}px`,transform:`matrix(${g.m.slice(0,4).join(',')},0,0)`,borderColor:element.dataset.textOverflow==='1'?'#ef4444':element.dataset.regionLines==='1'?'#2563eb':'#059669'});
@@ -329,28 +339,31 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     const runKeyboard=async()=>{
       if(keyboardRunning||!keyboardQueue.length)return;
-      if(Date.now()-lastKeyboardInput<1000){scheduleKeyboard();return;}
       keyboardRunning=true;
       const epoch=keyboardEpoch,doc=app.pdfDoc,id=selectionKey();
       const valid=()=>epoch===keyboardEpoch&&doc===app.pdfDoc&&keyboardAllowed()&&selectionKey()===id&&!drag;
       try{
         if(!valid()||app.regionEditor.editing){keyboardQueue.length=0;return;}
-        const info=await app.regionEditor.resolve(app.regionEditor.selected);
+        const element=app.regionEditor.selected;
+        const cached=keyboardBase?.id===id&&keyboardBase.doc===doc&&keyboardBase.epoch===epoch?keyboardBase:null;
+        const info=cached?.info??await app.regionEditor.resolve(element);
         if(!info||!valid()){if(epoch===keyboardEpoch)keyboardQueue.length=0;return;}
-        // 解析排版期间若又收到按键，重新等待，禁止提前刷新。
-        if(Date.now()-lastKeyboardInput<1000)return;
         const tasks=keyboardQueue.splice(0).filter(task=>task.id===id&&task.doc===doc&&task.epoch===epoch);
         if(!tasks.length)return;
-        const {frame,g,resizing}=keyboardDraft(info,geometry(info),tasks);
+        const {frame,g,steps}=keyboardDraft(info,cached?.g??geometry(info),tasks);
         if(!valid())return;
-        if(['x','top','width','height','offsetX','offsetY'].every(key=>(frame[key]||0)===(info.frame[key]||0)))return;
         keyboardBase={id,doc,epoch,info:{...info,frame},g};
-        hide();
-        await app.regionEditor[resizing?'resize':'move'](info,frame);
+        drawKeyboardOutline(keyboardBase,element,frame,g);
+        const token={};keyboardPaint=token;
+        app.regionEditor.transformMany(info,steps).catch(error=>{
+          if(doc===app.pdfDoc)app.setStatus('键盘调整失败：'+error.message);
+        }).finally(()=>{
+          if(keyboardPaint===token)clearKeyboardOutline();
+        });
       }catch(error){if(doc===app.pdfDoc)app.setStatus(`键盘调整失败：${error.message}`);}
       finally{
         keyboardRunning=false;
-        clearKeyboardOutline();
+        if(!keyboardPaint)clearKeyboardOutline();
         if(keyboardQueue.length){void updateKeyboardOutline();scheduleKeyboard();}else notifyKeyboardSettled();
       }
     };
@@ -365,19 +378,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const step=(event.shiftKey?10:1)*(/Left|Up/.test(event.key)?-1:1);
       const x=/Left|Right/.test(event.key)?step:0,y=x?0:step;
       keyboardQueue.push({id:selectionKey(),doc:app.pdfDoc,epoch:keyboardEpoch,resize:!!event.ctrlKey,x,y});
-      lastKeyboardInput=Date.now();void updateKeyboardOutline();scheduleKeyboard();
+      void updateKeyboardOutline();scheduleKeyboard();
     },true);
-    document.addEventListener('keyup',event=>{
-      if(keyboardQueue.length&&/^Arrow(Left|Right|Up|Down)$/.test(event.key)){
-        lastKeyboardInput=Date.now();scheduleKeyboard();
-      }
-    },true);
-    document.addEventListener('click',event=>{if(Date.now()<suppressedUntil||overlay.contains(event.target)){event.preventDefault();event.stopImmediatePropagation();}},true);
+    document.addEventListener('click',event=>{if(Date.now()<suppressedUntil&&app.viewerDiv.contains(event.target)||overlay.contains(event.target)){event.preventDefault();event.stopImmediatePropagation();}},true);
     document.addEventListener('focusin',event=>{const element=app.regionEditor.find(event);if(element)show(element).catch(console.warn);},true);
     const selectionChanged=()=>{
-      if(keyboardQueue.length&&keyboardQueue.some(task=>task.id!==selectionKey())){keyboardEpoch++;keyboardQueue.length=0;clearTimeout(keyboardTimer);keyboardTimer=null;clearKeyboardOutline();notifyKeyboardSettled();}
+      if(keyboardBase&&keyboardBase.id!==selectionKey()||keyboardQueue.some(task=>task.id!==selectionKey())){keyboardEpoch++;keyboardQueue.length=0;if(keyboardFrame!=null)cancelAnimationFrame(keyboardFrame);keyboardFrame=null;clearKeyboardOutline();notifyKeyboardSettled();}
     };
-    const reset=()=>{keyboardEpoch++;keyboardQueue.length=0;clearKeyboardOutline();clearTimeout(keyboardTimer);keyboardTimer=null;setRegionPointer(null);sequence++;if(drag)stopDragPreview(drag);drag=null;showEdge(null);clearActive();current=null;preview.hidden=erase.hidden=overlay.hidden=true;notifyKeyboardSettled();};
+    const reset=()=>{keyboardEpoch++;keyboardQueue.length=0;clearKeyboardOutline();if(keyboardFrame!=null)cancelAnimationFrame(keyboardFrame);keyboardFrame=null;setRegionPointer(null);sequence++;if(drag)stopDragPreview(drag);drag=null;showEdge(null);clearActive();current=null;preview.hidden=erase.hidden=overlay.hidden=true;notifyKeyboardSettled();};
     window.addEventListener('resize',reset);
     window.addEventListener('scroll',()=>{if(!keyboardRunning){clearKeyboardOutline();if(keyboardQueue.length)void updateKeyboardOutline();}if(drag?.phase==='drag')finish({},true);else if(drag){clearActive();drag.suppressPreview=true;preview.hidden=erase.hidden=overlay.hidden=true;}else hide();},true);
     return Object.freeze({get dragging(){return !!drag;},get suppressClick(){return !!drag||Date.now()<suppressedUntil;},get keyboardPending(){return keyboardRunning||!!keyboardQueue.length;},reset,selectionChanged,whenKeyboardSettled,clampedFrame,movedFrame});

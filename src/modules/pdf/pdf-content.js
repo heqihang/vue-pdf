@@ -153,8 +153,9 @@ const buildImportedPageBackground = (pageNum,options={}) => {
 const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
       if (!app.pdfDoc || typeof pdfjsLib.getDocument !== 'function') return;
       const sourceDoc=app.pdfDoc,version=importedBackgroundVersion;
-      const background=await (pageNum?buildImportedPageBackground(pageNum,options):buildImportedBackground());
+      let background;
       try{
+      background=await (pageNum?buildImportedPageBackground(pageNum,options):buildImportedBackground());
       if(!background||version!==importedBackgroundVersion||sourceDoc!==app.pdfDoc)return;
       const pageDivs=[];
       app.forEachPageDiv(pageNum,pageDiv=>pageDivs.push(pageDiv));
@@ -167,7 +168,7 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
         const tasks=[];
         for(const pageDiv of pageDivs.slice(offset,offset+2)){
           const number=Number(pageDiv.dataset.pageNumber);
-          if(!background.pages.has(number)&&!importedBackgroundTouchedPages.has(number)){clearPending(pageDiv);continue;}
+          if(!background.pages.has(number)&&!importedBackgroundTouchedPages.has(number)){delete pageDiv.dataset.pdfPreviewFailed;clearPending(pageDiv);continue;}
           const view=app.pdfViewer?.getPageView(number-1),canvas=view?.canvas||pageDiv.querySelector('.canvasWrapper canvas');
           if(!canvas||!view?.viewport||!canvas.width||!canvas.height)continue;
           const key=`${version}:${canvas.width}:${canvas.height}:${view.viewport.scale}:${view.viewport.rotation}`;
@@ -191,6 +192,7 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
             // 同一个同步任务里交换底图和文字层可见状态，中间不会绘制双语叠影。
             const context=canvas.getContext('2d');context.save();context.setTransform(1,0,0,1,0,0);
             context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(copy,0,0);context.restore();
+            delete pageDiv.dataset.pdfPreviewFailed;
             if(background.pages.has(number))pageDiv.dataset.pdfPreview='1';else delete pageDiv.dataset.pdfPreview;
             importedBackgroundTouchedPages.add(number);clearPending(pageDiv);
           })().catch(error=>{if(importedBackgroundRenders.get(number)===render)importedBackgroundRenders.delete(number);throw error;});
@@ -199,6 +201,17 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
         await Promise.all(tasks);
         if(offset+2<pageDivs.length)await yieldPdfUi();
       }
+      }catch(error){
+        if(version===importedBackgroundVersion&&sourceDoc===app.pdfDoc){
+          app.forEachPageDiv(pageNum,pageDiv=>{
+            if(pageDiv.dataset.pdfPreviewPending!==String(version))return;
+            // Keep the last successful canvas and show boundaries again; never
+            // paint a new text layer on top of the old canvas after a failure.
+            pageDiv.dataset.pdfPreviewFailed='1';
+            delete pageDiv.dataset.pdfPreviewPending;
+          });
+        }
+        throw error;
       }finally{
         if(background?.entry)background.entry.users--;
         // 正在生成或绘制的单页不能淘汰；空闲后保留最多三页，限制Worker占用。

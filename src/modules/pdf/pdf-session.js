@@ -64,18 +64,82 @@ const scope = app.scope;
 const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame, MutationObserver } = scope;
     const saveButton=document.getElementById('saveMergeBtn'),restoreButton=document.getElementById('restoreMergeBtn'),input=document.getElementById('mergeSessionInput');
     const dialog=document.createElement('dialog');dialog.className='pdf-font-dialog';dialog.setAttribute('aria-label','保存或恢复页面进度');dialog.textContent='正在处理合并进度，请稍候…';dialog.addEventListener('cancel',event=>event.preventDefault());document.body.append(dialog);
-    let busy=false;
-    const idle=()=>{
-      if(busy||app.loadingOverlay?.classList.contains('show')||app.smartMerge.running||app.jsonFileInput.dataset.importing||app.regionEditor.editing||app.regionResize.dragging||app.mergeSelecting||app.downloadBtn.disabled)throw new Error('当前操作尚未完成，请完成后再保存或恢复。');
+    const undoButton=document.getElementById('undoBtn'),redoButton=document.getElementById('redoBtn');
+    const controls=[undoButton.closest('.toolbar'),app.viewerContainer].filter(Boolean);
+    const historyButtons=[undoButton,redoButton];
+    const historyBadges=historyButtons.map(button=>button.querySelector('.history-count'));
+    const past=[],future=[],keys=['merges','texts','regions','fonts','locked'];
+    let busy=false,replaying=false,active=null,geometryEntry=null,geometryDeadline=0;
+    const sealGeometry=()=>{geometryEntry=null;geometryDeadline=0;};
+    const updateHistory=()=>{
+      undoButton.disabled=busy||!!active||!past.length;
+      redoButton.disabled=busy||!!active||!future.length;
+      undoButton.title=past.length?'撤销：'+past.at(-1).label:'没有可撤销的操作';
+      redoButton.title=future.length?'重做：'+future.at(-1).label:'没有可重做的操作';
+      [past.length,future.length].forEach((count,index)=>{
+        historyBadges[index].textContent=String(count);
+        historyButtons[index].setAttribute('aria-label',index===0
+          ? '上一步，可撤销 '+count+' 次'
+          : '下一步，可重做 '+count+' 次');
+      });
     };
-    const capture=()=>{
+    const resetHistory=()=>{
+      if(replaying)return;
+      past.length=future.length=0;sealGeometry();
+      const transaction=active;active=null;transaction?.settle();
+      updateHistory();
+    };
+    const idle=()=>{
+      if(busy||active||app.loadingOverlay?.classList.contains('show')||app.smartMerge.running||app.jsonFileInput.dataset.importing||app.regionEditor.editing||app.regionResize.dragging||app.mergeSelecting||app.downloadBtn.disabled)throw new Error('当前操作尚未完成，请完成后再保存或恢复。');
+    };
+    const capture=(clone=true)=>{
       if(!app.pdfDoc||!app.pdfBuffer)throw new Error('请先上传 PDF 文件。');
       const page=app.pdfViewer.currentPageNumber||1,rect=app.getPageDiv(page)?.getBoundingClientRect(),container=app.viewerContainer.getBoundingClientRect();
-      return JSON.parse(JSON.stringify({format:'pdf-merge-session',savedAt:new Date().toISOString(),fileName:app.currentFileName,pageCount:app.pdfDoc.numPages,
+      const state={format:'pdf-merge-session',savedAt:new Date().toISOString(),fileName:app.currentFileName,pageCount:app.pdfDoc.numPages,
         merges:app.mergeRecords.map(copyRecord),texts:[...app.importedTexts],regions:app.regionEditor.snapshot(),fonts:app.fontSettings.snapshot(),locked:app.mergeApi.unmergeLocked,
         page,zoom:app.currentZoom,scroll:rect?{x:(container.left-rect.left)/(rect.width||1),y:(container.top-rect.top)/(rect.height||1)}:null,
-        boundaries:app.viewerContainer.classList.contains('show-span-boundaries'),mergeMode:app.mergeMode,unmergeMode:app.unmergeMode}));
+        boundaries:app.viewerContainer.classList.contains('show-span-boundaries'),mergeMode:app.mergeMode,unmergeMode:app.unmergeMode};
+      return clone?JSON.parse(JSON.stringify(state)):state;
     };
+    const captureHistory=()=>{
+      const state=capture(false);
+      for(const key of keys)state[key]=JSON.stringify(state[key]);
+      return state;
+    };
+    const expand=state=>Object.assign({...state},Object.fromEntries(keys.map(key=>[key,JSON.parse(state[key])])));
+    const begin=label=>{
+      // A smart-merge run owns all of its internal paragraph merges.
+      if(active||replaying||!app.pdfDoc)return ()=>{};
+      sealGeometry();
+      const doc=app.pdfDoc,before=captureHistory();
+      let settle;
+      const done=new Promise(resolve=>{settle=resolve;});
+      const transaction={done,settle};active=transaction;updateHistory();
+      return (commit=true)=>{
+        if(active!==transaction)return;
+        try{
+          if(!commit||doc!==app.pdfDoc)return;
+          const after=captureHistory();
+          if(keys.every(key=>before[key]===after[key]))return;
+          past.push({before,after,label});future.length=0;
+        }finally{active=null;settle();updateHistory();}
+      };
+    };
+    // All geometry edits within the same one-second quiet period form one step,
+    // even if the user switches regions or mixes moving and resizing.
+    const recordGeometry=(id,label,before,after)=>{
+      if(active||replaying||!app.pdfDoc)return;
+      const now=Date.now();
+      if(!geometryEntry||now>=geometryDeadline||past.at(-1)!==geometryEntry){
+        geometryEntry={geometry:[],label};past.push(geometryEntry);
+      }
+      const change=geometryEntry.geometry.find(change=>change.id===id);
+      if(change)change.after=after;
+      else geometryEntry.geometry.push({id,before,after});
+      if(geometryEntry.label!==label)geometryEntry.label='调整区域';
+      geometryDeadline=now+1000;future.length=0;updateHistory();
+    };
+    const whenHistoryIdle=()=>active?.done??Promise.resolve();
     const rebindFonts=async records=>{
       const pages=new Map();
       for(const record of records){if(!pages.has(record.pageNum))pages.set(record.pageNum,[]);pages.get(record.pageNum).push(record);}
@@ -94,7 +158,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }
     };
     const apply=async({state,pdf},showBoundaries=!!state.boundaries,firstPage=false)=>{
-      await app.loadPdf(pdf.slice(0),state.fileName);
+      await app.loadPdf(pdf.slice(0),state.fileName,undefined,{quiet:replaying});
       if(!app.pdfDoc||app.pdfDoc.numPages!==state.pageCount)throw new Error('保存文件中的 PDF 与进度不匹配。');
       app.mergeRecords=state.merges.map(copyRecord);app.mergeRecordSerial=0;
       // 被吸收的旧合并也保留编号，后续取消合并再合并不会出现重复 ID。
@@ -119,9 +183,22 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         app.viewerContainer.scrollTop+=rect.top-container.top+state.scroll.y*rect.height;
       }
     };
-    const run=async action=>{
-      idle();busy=true;saveButton.disabled=restoreButton.disabled=true;dialog.showModal();
-      try{return await action();}finally{busy=false;saveButton.disabled=restoreButton.disabled=false;dialog.close();}
+    const run=async (action,{modal=true}={})=>{
+      idle();busy=true;updateHistory();saveButton.disabled=restoreButton.disabled=true;
+      const frozen=[];
+      try{
+        if(modal)dialog.showModal();
+        else {
+          // Do not paint a backdrop for undo/redo. Block other edits until the
+          // commit finishes, without changing how the document looks.
+          for(const node of controls)if(!node.hasAttribute('inert')){node.setAttribute('inert','');frozen.push(node);}
+        }
+        return await action();
+      }finally{
+        if(modal&&dialog.open)dialog.close();
+        for(const node of frozen)node.removeAttribute('inert');
+        busy=false;saveButton.disabled=restoreButton.disabled=false;updateHistory();
+      }
     };
     const save=()=>run(async()=>{
       await app.yieldPdfUi();const blob=encode(capture(),app.pdfBuffer),url=URL.createObjectURL(blob),link=document.createElement('a');
@@ -133,9 +210,59 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       try{await apply(saved,true,true);app.setStatus(`已恢复 · ${saved.state.merges.length} 处合并 · 第 1 页，可继续编辑。`);}
       catch(error){if(previous){try{await apply(previous);}catch(rollback){console.error('原进度恢复失败:',rollback);}}throw error;}
     });
+    const travel=async undo=>{
+      if(busy)return false;
+      if(app.regionResize.keyboardPending)await app.regionResize.whenKeyboardSettled();
+      await app.regionEditor.whenGeometrySettled(true).catch(()=>{});
+      const from=undo?past:future,to=undo?future:past,entry=from.at(-1);
+      if(busy||!entry||!app.pdfDoc)return false;
+      sealGeometry();
+      return run(async()=>{
+        if(entry.geometry){
+          const previous=entry.geometry.map(change=>({id:change.id,snapshot:app.regionEditor.geometrySnapshot(change.id)}));
+          try{await app.regionEditor.restoreGeometries(entry.geometry.map(change=>({id:change.id,snapshot:undo?change.before:change.after})));}
+          catch(error){
+            try{await app.regionEditor.restoreGeometries(previous);}
+            catch(rollback){console.warn('区域预览恢复失败:',rollback);}
+            throw error;
+          }
+          from.pop();to.push(entry);
+          app.setStatus((undo?'已撤销：':'已重做：')+entry.label);
+          return true;
+        }
+        const pdf=app.pdfBuffer,previous=capture(),state=expand(undo?entry.before:entry.after);
+        replaying=true;
+        try{
+          // Rebuild the original text layer so removed spans and imported
+          // drawing layers cannot leak into the restored revision.
+          await apply({state,pdf});
+          from.pop();to.push(entry);
+          app.setStatus((undo?'已撤销：':'已重做：')+entry.label);
+          return true;
+        }catch(error){
+          try{await apply({state:previous,pdf});}
+          catch(rollback){console.error('撤销或重做失败，且无法恢复原进度:',rollback);resetAfterReplay();}
+          throw error;
+        }finally{replaying=false;}
+      },{modal:false});
+    };
+    const resetAfterReplay=()=>{replaying=false;resetHistory();};
+    const undo=()=>travel(true),redo=()=>travel(false);
     const report=error=>{console.error(error);app.setStatus(`操作失败：${error.message||'文件无效'}`);};
     saveButton.addEventListener('click',()=>save().catch(report));
     restoreButton.addEventListener('click',()=>{try{idle();input.click();}catch(error){report(error);}});
     input.addEventListener('change',()=>{const file=input.files?.[0];input.value='';if(file)restoreFile(file).catch(report);});
-    return Object.freeze({save,restoreFile,get busy(){return busy;}});
+    undoButton.addEventListener('click',()=>undo().catch(report));
+    redoButton.addEventListener('click',()=>redo().catch(report));
+    document.addEventListener('keydown',event=>{
+      if(event.defaultPrevented||event.isComposing||event.repeat||event.altKey||event.ctrlKey===event.metaKey||
+        !app.pdfDoc||busy||document.querySelector('dialog[open],#smartMergeModal.show')||
+        event.target.closest?.('input,textarea,select,[contenteditable]:not([contenteditable="false"])'))return;
+      const key=event.key.toLowerCase();
+      const button=key==='z'?(event.shiftKey?redoButton:undoButton):key==='y'&&event.ctrlKey&&!event.shiftKey?redoButton:null;
+      if(!button||button.disabled)return;
+      event.preventDefault();button.click();
+    });
+    updateHistory();
+    return Object.freeze({save,restoreFile,begin,recordGeometry,resetHistory,whenHistoryIdle,undo,redo,get busy(){return busy;}});
   }});

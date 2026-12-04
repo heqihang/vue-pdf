@@ -53,8 +53,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const active=editable(element);
       if(active&&regionId(element)===selectedId)element.dataset.regionSelected='1';else delete element.dataset.regionSelected;
       if(active){
-        const lines=app.overflowApi.getLayout(element)?.lines||element.textContent.split(/\r?\n/);
-        const count=String(Math.max(1,lines.length));
+        const lineCount=Number(element.dataset.mergeSelection)||app.overflowApi.getLayout(element)?.lines.length||element.textContent.split(/\r?\n/).length;
+        const count=String(Math.max(1,lineCount));
         if(element.dataset.regionLines!==count)element.dataset.regionLines=count;
         if(overrides.has(regionId(element)))element.dataset.regionCustom='1';else delete element.dataset.regionCustom;
       }else{delete element.dataset.regionLines;delete element.dataset.regionCustom;}
@@ -192,7 +192,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         color:base.color||record?.fontColor||'rgb(0, 0, 0)'};
     };
     const open = async element => {
-      if(!canEdit()||busy||!app.pdfDoc||app.regionResize?.dragging)return;
+      if(!canEdit()||busy||geometryBatch||!app.pdfDoc||app.regionResize?.dragging)return;
       if(app.smartMerge.running||app.jsonFileInput.dataset.importing){app.setStatus('请等待当前处理完成后再调整区域。');return;}
       const sequence=++generation,current=await resolve(element);
       if(!canEdit()||!current||sequence!==generation)return;
@@ -208,6 +208,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(!dialog.open)dialog.showModal();fields.fontSize.focus();
     };
     const refresh = async current => {
+      if(current.doc!==app.pdfDoc)return;
       app.invalidateImportedBackground(current.pageNum);
       await app.yieldPdfUi();
       await app.prepareImportedReplacementLayouts(current.pageNum);
@@ -222,6 +223,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const apply = async reset => {
       if (!canEdit() || !target || busy || target.doc !== app.pdfDoc) return;
       const current = target, previous = overrides.get(current.id), previouslyEdited=edited.has(current.id), sequence=generation;
+      const finishHistory=app.sessionApi?.begin(reset?'恢复默认排版':'调整字号和行间距');let committed=false;
       try {
         if(!reset&&Object.values(fields).some(input=>!/^\d+$/.test(input.value.trim())||!Number.isSafeInteger(Number(input.value))))throw new Error('字号和行间距请输入整数。');
         if (reset) overrides.delete(current.id);
@@ -234,7 +236,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         error.textContent = '正在更新此区域…';
         await refresh(current);
         if (current.doc !== app.pdfDoc) return;
-        busy = false;close();app.setStatus(reset ? '已恢复该区域的默认排版。' : '已更新该区域的字号和行间距。');
+        committed=true;busy = false;close();app.setStatus(reset ? '已恢复该区域的默认排版。' : '已更新该区域的字号和行间距。');
       } catch (err) {
         if(!busy){error.textContent=err.message;return;}
         if (current.doc === app.pdfDoc) {
@@ -244,29 +246,97 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           error.textContent = err.message || '区域更新失败，请重试。';
         }
       } finally {
+        finishHistory?.(committed);
         if(sequence===generation){busy=false;form.querySelectorAll('button,input').forEach(element=>element.disabled=false);}
       }
     };
-    const transform = async (current,frame,moving=false) => {
+    const dirtyGeometry=new Map();
+    const geometryDebounceMs=1000;
+    let geometryBatch=null,geometryTimer=null,geometryDeadline=0;
+    const clearGeometryTimer=()=>{
+      if(geometryTimer!==null)clearTimeout(geometryTimer);
+      geometryTimer=null;
+    };
+    const scheduleGeometryPaint=()=>{
+      clearGeometryTimer();
+      const batch=geometryBatch;
+      if(batch&&!batch.running)geometryTimer=setTimeout(()=>{
+        geometryTimer=null;void paintGeometry(batch);
+      },Math.max(0,geometryDeadline-Date.now()));
+    };
+    const paintGeometry=async batch=>{
+      if(batch!==geometryBatch||batch.running)return;
+      batch.running=true;
+      const pages=[...dirtyGeometry.values()];dirtyGeometry.clear();
+      try{
+        for(const page of pages){
+          if(batch!==geometryBatch)return;
+          try{await refresh(page);}catch(error){batch.error=error;}
+        }
+      }finally{
+        batch.running=false;
+        if(batch===geometryBatch){
+          if(dirtyGeometry.size)scheduleGeometryPaint();
+          else {
+            geometryBatch=null;
+            if(batch.error)batch.reject(batch.error);else batch.resolve();
+          }
+        }
+      }
+    };
+    const queueGeometryPaint=current=>{
+      dirtyGeometry.set(current.pageNum,current);
+      geometryDeadline=Date.now()+geometryDebounceMs;
+      if(!geometryBatch){
+        const batch={running:false,error:null};
+        batch.done=new Promise((resolve,reject)=>{batch.resolve=resolve;batch.reject=reject;});
+        geometryBatch=batch;
+      }
+      scheduleGeometryPaint();
+      return geometryBatch.done;
+    };
+    const whenGeometrySettled=(flush=false)=>{
+      const batch=geometryBatch;
+      if(flush&&batch){
+        geometryDeadline=0;clearGeometryTimer();void paintGeometry(batch);
+      }
+      return batch?.done||Promise.resolve();
+    };
+    const resetGeometryPaint=()=>{
+      clearGeometryTimer();dirtyGeometry.clear();
+      const batch=geometryBatch;geometryBatch=null;batch?.resolve();
+    };
+    const geometrySnapshot=id=>({value:overrides.get(id),edited:edited.has(id)});
+    const restoreGeometries=async changes=>{
+      const pages=new Set(),doc=app.pdfDoc;
+      for(const {id,snapshot} of changes){
+        if(snapshot.value)overrides.set(id,snapshot.value);else overrides.delete(id);
+        if(snapshot.edited)edited.add(id);else edited.delete(id);
+        pages.add(Number(/^p(\d+)-/.exec(id)?.[1]));
+      }
+      for(const pageNum of pages)await refresh({pageNum,doc});
+    };
+    const restoreGeometry=(id,snapshot)=>restoreGeometries([{id,snapshot}]);
+    const geometryKeys=['x','top','width','height','offsetX','offsetY'];
+    const transformMany=async (current,steps)=>{
       if(!canEdit())throw new Error(!app.mergeApi?.unmergeLocked?'请先导入 JSON 替换内容，再调整区域。':app.jsonFileInput.dataset.importing?'JSON 正在导入，请稍候再编辑。':'预览模式只读，请先点击“显示边界”再编辑。');
       if(busy||dialog.open||current.doc!==app.pdfDoc)throw new Error('页面正在处理，请稍后重试。');
-      frame={...current.frame,...frame,...(moving?{}:{singleLine:false})};
-      if(!Number.isFinite(frame.width)||!Number.isFinite(frame.height)||frame.width<=0||frame.height<=0||moving&&(!Number.isFinite(frame.x)||!Number.isFinite(frame.top)))throw new Error('区域尺寸无效。');
-      const previous=overrides.get(current.id),previouslyEdited=edited.has(current.id),sequence=++generation;
-      busy=true;
-      try{
+      let prior=current.frame,label;
+      for(const {moving,frame:requested} of steps){
+        const frame={...prior,...requested,...(moving?{}:{singleLine:false})};
+        if(!Number.isFinite(frame.width)||!Number.isFinite(frame.height)||frame.width<=0||frame.height<=0||moving&&(!Number.isFinite(frame.x)||!Number.isFinite(frame.top)))throw new Error('区域尺寸无效。');
+        if(geometryKeys.every(key=>Math.abs((frame[key]||0)-(prior[key]||0))<1e-7))continue;
+        const before=geometrySnapshot(current.id);
         set(current.id,{...current.style,positionBaseline:current.style.positionBaseline??current.base?.baselineOffset,frame});
-        await refresh(current);
-        if(current.doc===app.pdfDoc)app.setStatus(moving?'已移动区域。':'已调整区域大小。');
-      }catch(err){
-        if(current.doc===app.pdfDoc){
-          if(previous)overrides.set(current.id,previous);else overrides.delete(current.id);
-          if(!previouslyEdited)edited.delete(current.id);
-          try{await refresh(current);}catch(restoreError){console.warn('区域预览恢复失败:',restoreError);}
-        }
-        throw err;
-      }finally{if(sequence===generation)busy=false;}
+        label=moving?'移动区域':'调整区域大小';
+        app.sessionApi?.recordGeometry(current.id,label,before,geometrySnapshot(current.id));
+        prior=frame;
+      }
+      if(!label)return;
+      await queueGeometryPaint(current);
+      if(current.doc===app.pdfDoc)app.setStatus(label==='移动区域'?'已移动区域。':'已调整区域大小。');
     };
+    const transform=(current,frame,moving=false)=>transformMany(current,[{frame,moving}]);
     form.addEventListener('submit', event => { event.preventDefault(); return apply(false); });
     dialog.querySelector('[data-reset]').addEventListener('click', () => apply(true));
     dialog.querySelector('[data-cancel]').addEventListener('click', close);
@@ -360,7 +430,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       event.preventDefault();event.stopImmediatePropagation();
       select(element);open(element).catch(err=>app.setStatus(`无法打开区域设置：${err.message}`));
     },true);
-    return Object.freeze({ get canEdit(){return canEdit();}, select, get selected(){return [...app.viewerDiv.querySelectorAll(selector)].find(element=>regionId(element)===selectedId&&editable(element))||null;}, has, pages, measure, layout, set, resolve, suspend:()=>{navigationEpoch++;navigationQueue.length=0;if(!busy){generation++;close();}}, snapshot:()=>({overrides:[...overrides],edited:[...edited]}), restore:saved=>{overrides.clear();edited.clear();for(const [id,value] of saved.overrides)set(id,value);for(const id of saved.edited)edited.add(id);decorateAll();}, resize:(current,frame)=>transform(current,frame), move:(current,frame)=>transform(current,frame,true), find:locate, get editing(){return busy||dialog.open;}, remove:id=>{edited.delete(id);const removed=overrides.delete(id);decorateAll();return removed;}, refresh:decorateAll, get:id=>overrides.get(id), get size(){return overrides.size;},
-      reset() { navigationEpoch++;navigationQueue.length=0;dirtyPages.clear();decorateWholeDocument=false;generation++;selectedId=null;overrides.clear();edited.clear();if(timer!==null){clearTimeout(timer);timer=null;}decorateAll();busy=false;target=null;opener=null;error.textContent='';form.querySelectorAll('button,input').forEach(element=>element.disabled=false);if(dialog.open)dialog.close(); }
+    return Object.freeze({ get canEdit(){return canEdit();}, select, get selected(){return [...app.viewerDiv.querySelectorAll(selector)].find(element=>regionId(element)===selectedId&&editable(element))||null;}, has, pages, measure, layout, set, resolve, transformMany, geometrySnapshot, restoreGeometry, restoreGeometries, whenGeometrySettled, suspend:()=>{navigationEpoch++;navigationQueue.length=0;if(!busy){generation++;close();}}, snapshot:()=>({overrides:[...overrides],edited:[...edited]}), restore:saved=>{overrides.clear();edited.clear();for(const [id,value] of saved.overrides)set(id,value);for(const id of saved.edited)edited.add(id);decorateAll();}, resize:(current,frame)=>transform(current,frame), move:(current,frame)=>transform(current,frame,true), find:locate, get editing(){return busy||dialog.open;}, remove:id=>{edited.delete(id);const removed=overrides.delete(id);decorateAll();return removed;}, refresh:decorateAll, get:id=>overrides.get(id), get size(){return overrides.size;},
+      reset() { navigationEpoch++;navigationQueue.length=0;dirtyPages.clear();resetGeometryPaint();decorateWholeDocument=false;generation++;selectedId=null;overrides.clear();edited.clear();if(timer!==null){clearTimeout(timer);timer=null;}decorateAll();busy=false;target=null;opener=null;error.textContent='';form.querySelectorAll('button,input').forEach(element=>element.disabled=false);if(dialog.open)dialog.close(); }
     });
   }});

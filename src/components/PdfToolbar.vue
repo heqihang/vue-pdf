@@ -17,6 +17,8 @@ const emit = defineEmits(['shortcuts'])
         <button class="clear-btn" id="clearBtn" title="清除">✕</button>
     </div>
     <div class="toolbar-actions" id="toolbarActions">
+        <button class="toolbar-action-btn history-action" id="undoBtn" type="button" disabled title="没有可撤销的操作">上一步<span class="history-count" aria-hidden="true">0</span></button>
+        <button class="toolbar-action-btn history-action" id="redoBtn" type="button" disabled title="没有可重做的操作">下一步<span class="history-count" aria-hidden="true">0</span></button>
         <button class="toolbar-action-btn unmerge-btn" id="unmergeBtn" disabled title="取消合并模式">❌ 取消合并</button>
         <button class="toolbar-action-btn merge-btn" id="mergeBtn" title="合并模式">🔗 合并</button>
         <button class="toolbar-action-btn smart-merge-btn" id="smartMergeBtn" title="智能合并">🤖 智能合并</button>

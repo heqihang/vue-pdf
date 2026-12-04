@@ -314,7 +314,7 @@ const destroyPdfResource = (loadingTask, doc) => {
       }
     };
 
-const loadPdf = async (buffer, name, requestId) => {
+const loadPdf = async (buffer, name, requestId, {quiet=false}={}) => {
       requestId = requestId || ++loadRequestId;
       let task = null;
       let loadedDoc = null;
@@ -327,11 +327,13 @@ const loadPdf = async (buffer, name, requestId) => {
       };
       try {
         reset({
-          preserveLoadRequest: true
+          preserveLoadRequest: true, preserveFrame: quiet
         });
-        setStatus('⏳ 正在解析 PDF...');
         emptyDiv.style.display = 'none';
-        loadingOverlay.classList.add('show');
+        if(!quiet){
+          setStatus('⏳ 正在解析 PDF...');
+          loadingOverlay.classList.add('show');
+        }
         pdfBuffer = buffer.slice(0); // 保存原始 buffer 用于导出
         currentFileName = name; // 保存文件名用于导出
 
@@ -412,6 +414,7 @@ const loadPdf = async (buffer, name, requestId) => {
 
 const reset = options => {
       options = options || {};
+      sessionApi.resetHistory();
       if (!options.preserveLoadRequest) loadRequestId++;
       const previousLoadingTask = pdfLoadingTask;
       const previousPdfDoc = pdfDoc;
@@ -425,15 +428,17 @@ const reset = options => {
       mergeApi.smartMerge.reset();
       loadingOverlay.classList.remove('show');
 
-      emptyDiv.style.display = 'flex';
-      fileInfo.classList.remove('show');
-      fileNameEl.textContent = '';
-      // 隐藏工具栏操作区
-      toolbarActions.classList.remove('show');
-      // 隐藏页码导航
-      pageNav.classList.remove('show');
-      pageInput.value = 1;
-      pageTotal.textContent = '0';
+      if(!options.preserveFrame){
+        emptyDiv.style.display = 'flex';
+        fileInfo.classList.remove('show');
+        fileNameEl.textContent = '';
+        // 隐藏工具栏操作区
+        toolbarActions.classList.remove('show');
+        // 隐藏页码导航
+        pageNav.classList.remove('show');
+        pageInput.value = 1;
+        pageTotal.textContent = '0';
+      }
       // 清理合并与取消合并状态
       mergeApi.unmergeMode = false;
       unmergeBtn.classList.remove('active');
@@ -515,6 +520,7 @@ const validatePdfFile = file => {
     };
 
 const handlePdfFile = async file => {
+      if(sessionApi.busy)return;
       const errMsg = validatePdfFile(file);
       if (errMsg) {
         setStatus(errMsg);
@@ -768,6 +774,7 @@ get recreateViewer(){return recreateViewer;},
 get waitForViewerPagesInit(){return waitForViewerPagesInit;},
 get destroyPdfResource(){return destroyPdfResource;},
 get loadPdf(){return loadPdf;},
+get sessionApi(){return sessionApi;},
 get reset(){return reset;},
 get jumpToPage(){return jumpToPage;},
 get validatePdfFile(){return validatePdfFile;},

@@ -28,6 +28,12 @@
             z-index: 100;
         }
 
+        @media (max-width:1440px) {
+            .toolbar { gap:8px; padding-inline:12px; overflow-x:auto; scrollbar-width:thin; }
+            .toolbar .toolbar-actions { gap:7px; }
+            .toolbar .toolbar-action-btn { padding-inline:10px; white-space:nowrap; }
+        }
+
         .toolbar-title {
             color: white;
             font-weight: 700;
@@ -322,6 +328,27 @@
         }
 
         /* 所有工具栏按钮统一禁用态，禁用时不响应悬停高亮。 */
+        .toolbar-action-btn.history-action {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            white-space: nowrap;
+        }
+        .history-count {
+            display: inline-grid;
+            place-items: center;
+            min-width: 18px;
+            height: 18px;
+            box-sizing: border-box;
+            padding-inline: 4px;
+            border-radius: 999px;
+            background: #c81e33;
+            color: #fff;
+            font-size: 11px;
+            line-height: 1;
+            font-variant-numeric: tabular-nums;
+        }
+
         .toolbar-action-btn:disabled {
             opacity: 0.4;
             cursor: not-allowed;
@@ -495,6 +522,24 @@
             background: transparent !important;
         }
 
+        .textLayer span.is-merged[data-merge-selection] {
+            overflow: visible !important;
+            white-space: normal !important;
+        }
+
+        .textLayer .merge-selection-fragment {
+            position: absolute;
+            color: transparent !important;
+            white-space: pre;
+            line-height: 1;
+            font-style: normal;
+            font-weight: normal;
+            text-align: left;
+            transform-origin: 0 0;
+            pointer-events: auto;
+            cursor: text;
+        }
+
         /* 紧密稽查记录的边框画在区域内，避免外描边挤到下一条用户记录。 */
         .textLayer span.is-merged[data-source-appearance][data-audit-row-frame] {
             outline: none;
@@ -579,8 +624,8 @@
         .page[data-pdf-preview-pending] :is(.textLayer,.annotationLayer) * { visibility:hidden !important; pointer-events:none !important; }
 
         /* 替换文字已由同一份导出PDF绘制；透明文字层继续支持选择和data-id。 */
-        .page[data-pdf-preview="1"] .textLayer :is(span, div),
-        .page[data-pdf-preview="1"] .annotationLayer .element-json-replacement {
+        .page:is([data-pdf-preview="1"],[data-pdf-preview-failed="1"]) .textLayer :is(span, div),
+        .page:is([data-pdf-preview="1"],[data-pdf-preview-failed="1"]) .annotationLayer .element-json-replacement {
             color: transparent !important;
             -webkit-text-fill-color: transparent !important;
             -webkit-text-stroke-color: transparent !important;
