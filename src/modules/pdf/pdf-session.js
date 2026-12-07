@@ -68,6 +68,26 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const controls=[undoButton.closest('.toolbar'),app.viewerContainer].filter(Boolean);
     const historyButtons=[undoButton,redoButton];
     const historyBadges=historyButtons.map(button=>button.querySelector('.history-count'));
+    const loading=document.createElement('div');
+    loading.className='history-loading';loading.hidden=true;loading.setAttribute('role','status');loading.setAttribute('aria-live','polite');
+    loading.innerHTML='<div class="history-loading-card"><div class="loading-spinner" aria-hidden="true"></div><span>正在恢复页面…</span></div>';
+    document.body.append(loading);
+    const waitForPage=async()=>{
+      const doc=app.pdfDoc,number=app.pdfViewer.currentPageNumber;
+      const view=app.pdfViewer.getPageView(number-1);
+      if(!view)return;
+      if(!view.pdfPage)view.setPdfPage(await doc.getPage(number));
+      if(view.renderingState===0)await view.draw();
+      while(app.pdfDoc===doc&&(view.renderingState!==3||view.textLayer&&!view.textLayer.renderingDone)){
+        if(view.renderingState===2)view.resume?.();
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      if(doc!==app.pdfDoc)return;
+      await app.pageTextLayerRefreshTasks.get(number);
+      if(app.importedTexts.size||app.fontSettings.enabled||app.regionEditor.size)await app.refreshImportedPageBackgrounds(number);
+      app.regionEditor.refresh();app.overflowApi.scan();
+      await new Promise(resolve=>window.requestAnimationFrame(()=>window.requestAnimationFrame(resolve)));
+    };
     const past=[],future=[],keys=['merges','texts','regions','fonts','locked'];
     let busy=false,replaying=false,active=null,geometryEntry=null,geometryDeadline=0;
     const sealGeometry=()=>{geometryEntry=null;geometryDeadline=0;};
@@ -193,7 +213,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           // commit finishes, without changing how the document looks.
           for(const node of controls)if(!node.hasAttribute('inert')){node.setAttribute('inert','');frozen.push(node);}
         }
-        return await action();
+        const result=await action();
+        if(!modal)await waitForPage();
+        return result;
       }finally{
         if(modal&&dialog.open)dialog.close();
         for(const node of frozen)node.removeAttribute('inert');
@@ -218,11 +240,11 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       await settleEdits();
       return run(async()=>{
       const saved=await decode(file),previous=app.pdfDoc?{state:capture(),pdf:app.pdfBuffer.slice(0)}:null;
-      try{await apply(saved,true,true);app.setStatus(`已恢复 · ${saved.state.merges.length} 处合并 · 第 1 页，可继续编辑。`);}
+      try{await apply(saved,true,true);resetHistory();app.setStatus(`已恢复 · ${saved.state.merges.length} 处合并 · 第 1 页，可继续编辑。`);}
       catch(error){if(previous){try{await apply(previous);}catch(rollback){console.error('原进度恢复失败:',rollback);}}throw error;}
     });
     };
-    const travel=async undo=>{
+    const travelImpl=async undo=>{
       if(busy)return false;
       if(app.regionResize.keyboardPending)await app.regionResize.whenKeyboardSettled();
       await app.regionEditor.whenGeometrySettled(true).catch(()=>{});
@@ -258,6 +280,18 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }finally{replaying=false;}
       },{modal:false});
     };
+    let travelling=false;
+    const travel=async undo=>{
+      if(travelling||busy||!(undo?past:future).length)return false;
+      travelling=true;
+      loading.querySelector('span').textContent=undo?'正在撤销并渲染页面…':'正在重做并渲染页面…';
+      loading.style.setProperty('--pdf-toolbar-height',Math.ceil(undoButton.closest('.toolbar').getBoundingClientRect().height)+'px');
+      loading.hidden=false;app.viewerContainer.setAttribute('aria-busy','true');
+      try{
+        await new Promise(resolve=>window.requestAnimationFrame(resolve));
+        return await travelImpl(undo);
+      }finally{loading.hidden=true;app.viewerContainer.removeAttribute('aria-busy');travelling=false;}
+    };
     const resetAfterReplay=()=>{replaying=false;resetHistory();};
     const undo=()=>travel(true),redo=()=>travel(false);
     const report=error=>{console.error(error);app.setStatus(`操作失败：${error.message||'文件无效'}`);};
@@ -276,5 +310,5 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       event.preventDefault();button.click();
     });
     updateHistory();
-    return Object.freeze({save,restoreFile,begin,recordGeometry,resetHistory,whenHistoryIdle,undo,redo,get busy(){return busy;}});
+    return Object.freeze({waitForPage,save,restoreFile,begin,recordGeometry,resetHistory,whenHistoryIdle,undo,redo,get busy(){return busy;}});
   }});

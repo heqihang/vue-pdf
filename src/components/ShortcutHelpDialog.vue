@@ -46,6 +46,7 @@ watch(() => props.open, async open => {
         </section>
         <section aria-labelledby="shortcutHistoryTitle">
             <h3 id="shortcutHistoryTitle">撤销与重做</h3>
+            <p>合并阶段记录合并与取消合并。成功导入 JSON 或恢复页面后，历史清零，以当前页面为新起点，只撤销和重做之后的编辑；不能回退到之前的合并阶段。</p>
             <table><thead><tr><th scope="col">快捷键</th><th scope="col">功能</th></tr></thead><tbody>
                 <tr><td><kbd>Ctrl</kbd> + <kbd>Z</kbd></td><td>上一步：撤销上一次编辑</td></tr>
                 <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> 或 <kbd>Ctrl</kbd> + <kbd>Y</kbd></td><td>下一步：重做最近撤销的编辑</td></tr>

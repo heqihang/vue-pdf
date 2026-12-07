@@ -28,12 +28,6 @@
             z-index: 100;
         }
 
-        @media (max-width:1440px) {
-            .toolbar { gap:8px; padding-inline:12px; overflow-x:auto; scrollbar-width:thin; }
-            .toolbar .toolbar-actions { gap:7px; }
-            .toolbar .toolbar-action-btn { padding-inline:10px; white-space:nowrap; }
-        }
-
         .toolbar-title {
             color: white;
             font-weight: 700;
@@ -156,7 +150,7 @@
 
         .empty {
             position: absolute;
-            top: 56px;
+            top: var(--pdf-toolbar-height,56px);
             left: 0;
             right: 0;
             bottom: 0;
@@ -184,7 +178,7 @@
 
         .viewerContainer {
             position: absolute;
-            top: 56px;
+            top: var(--pdf-toolbar-height,56px);
             left: 0;
             right: 0;
             bottom: 0;
@@ -643,7 +637,7 @@
         /* 加载遮罩 */
         .loading-overlay {
             position: absolute;
-            top: 56px;
+            top: var(--pdf-toolbar-height,56px);
             left: 0;
             right: 0;
             bottom: 0;
@@ -778,3 +772,40 @@
 #app, .pdf-workspace { min-height:100vh; }
 .editor-error{position:fixed;top:68px;left:50%;transform:translateX(-50%);z-index:200;display:flex;gap:16px;align-items:center;max-width:90vw;padding:12px 18px;border:1px solid #ef4444;border-radius:8px;background:#fff;color:#991b1b;}
 .editor-error button{padding:4px 12px;cursor:pointer;}
+
+        /* Two-tier responsive toolbar: document context above, editing tools below. */
+        .toolbar {
+            height:auto; min-height:56px; box-sizing:border-box;
+            flex-wrap:wrap; gap:8px 12px; padding:10px 16px;
+            background:#263244; overflow:visible; align-content:center;
+        }
+        .toolbar-title { flex:none; white-space:nowrap; font-size:16px; }
+        .toolbar .spacer { min-width:0; }
+        .toolbar .page-nav { flex:none; white-space:nowrap; }
+        .toolbar .file-info { min-width:0; max-width:210px; flex:0 1 210px; }
+        .toolbar .file-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .toolbar .toolbar-action-btn,.toolbar .upload-btn { flex:none; white-space:nowrap; }
+        .toolbar .toolbar-actions { flex-wrap:wrap; gap:8px; min-width:0; }
+        .toolbar .toolbar-divider { height:22px; margin-inline:2px; }
+        .toolbar .toolbar-action-btn { min-height:32px; padding:6px 10px; }
+        @media(max-width:1750px) {
+            .toolbar .toolbar-actions { order:10; flex:1 0 100%; padding-top:8px; border-top:1px solid #ffffff20; }
+            .toolbar .file-info { max-width:260px; flex-basis:260px; }
+        }
+        @media(max-width:700px) {
+            .toolbar { padding:8px; gap:7px; }
+            .toolbar-title { font-size:14px; }
+            .toolbar .spacer { display:none; }
+            .toolbar .file-info { flex:1 1 100px; max-width:none; }
+            .toolbar .toolbar-action-btn { padding:5px 8px; font-size:12px; }
+            .toolbar .toolbar-actions { gap:6px; }
+            .toolbar .toolbar-divider { display:none; }
+        }
+        .history-loading {
+            position:fixed; z-index:150; inset:var(--pdf-toolbar-height,56px) 0 0;
+            display:flex; align-items:center; justify-content:center;
+            background:#e2e8f0b8; backdrop-filter:blur(2px);
+        }
+        .history-loading[hidden] { display:none; }
+        .history-loading-card { display:flex; align-items:center; gap:12px; padding:20px 24px; border-radius:12px; background:white; color:#263244; box-shadow:0 8px 32px #0f172a25; font:14px/1.5 sans-serif; }
+        .history-loading .loading-spinner { width:24px; height:24px; border-width:3px; }

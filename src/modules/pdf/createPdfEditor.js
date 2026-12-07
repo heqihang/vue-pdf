@@ -837,6 +837,13 @@ fontSettingsApi=PDFFontSettings.create(scope);
 contentApi=PDFContent.create(app);fontApi=PDFFonts.create(app);layoutApi=PDFLayout.create(app);exportApi=PDFExport.create(app);jsonApi=PDFJson.create(app);mergeApi=PDFMerge.create(app);
 regionEditorApi=PDFRegionEditor.create(app);
 regionResizeApi=PDFRegionResize.create(app);
+const toolbar=document.getElementById('undoBtn').closest('.toolbar');
+const measureToolbar=()=>{
+  const height=Math.ceil(toolbar.getBoundingClientRect().height);
+  mainArea.style.setProperty('--pdf-toolbar-height',height+'px');
+};
+const toolbarObserver=new window.ResizeObserver(measureToolbar);
+toolbarObserver.observe(toolbar);measureToolbar();
 const sessionApi=PDFSession.create(app);
 const api=Object.freeze({boundaries:boundariesApi,session:sessionApi,regionResize:regionResizeApi,regionEditor:regionEditorApi,fontSettings:fontSettingsApi,overflow:overflowApi,merge:mergeApi,json:jsonApi,fonts:fontApi,layout:layoutApi,content:contentApi,export:exportApi,get document(){return pdfDoc;}});
 recreateViewer();
@@ -856,6 +863,7 @@ return Object.freeze({
       pdfLinkService?.setDocument(null);
       reset({ disposing: true });
     } finally {
+      toolbarObserver.disconnect();
       boundariesApi.destroy();
       overflowApi.destroy();
       pdfViewer?._resizeObserver?.disconnect();

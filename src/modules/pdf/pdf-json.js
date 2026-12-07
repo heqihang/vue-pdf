@@ -174,6 +174,19 @@ app.exportJsonBtn.addEventListener('click', async () => {
 let importedTexts = new Map();
 
 let jsonImportSequence = 0;
+const importLoading=document.createElement('div');
+importLoading.className='history-loading';importLoading.dataset.jsonLoading='1';importLoading.hidden=true;
+importLoading.setAttribute('role','status');importLoading.setAttribute('aria-live','polite');
+importLoading.innerHTML='<div class="history-loading-card"><div class="loading-spinner" aria-hidden="true"></div><span>正在导入 JSON…</span></div>';
+document.body.append(importLoading);
+const showImportLoading=()=>{
+      const toolbar=app.importJsonBtn.closest('.toolbar');
+      importLoading.style.setProperty('--pdf-toolbar-height',Math.ceil(toolbar.getBoundingClientRect().height)+'px');
+      importLoading.hidden=false;app.viewerContainer.setAttribute('aria-busy','true');
+    };
+const hideImportLoading=()=>{
+      importLoading.hidden=true;app.viewerContainer.removeAttribute('aria-busy');
+    };
 
 const applyImportedTexts = (pageNum,options={}) => {
       app.beginImportedPreviewUpdate(pageNum);
@@ -290,6 +303,8 @@ app.jsonFileInput.addEventListener('change', async e => {
       const reader=new FileReader();
       app.jsonFileInput.dataset.importing = String(sequence);
       app.updateUnmergeBtn();
+      importLoading.dataset.sequence=String(sequence);
+      showImportLoading();
       reader.onload = async () => {
         let committed=false;
         const previousUnmergeLocked = app.mergeApi.unmergeLocked, previous = new Map(importedTexts), previousFonts = app.fontSettings.snapshot(), previousRecords = app.mergeRecords.map(record => [record, record.mergedText]);
@@ -310,7 +325,10 @@ app.jsonFileInput.addEventListener('change', async e => {
           await reconcileRenderedSourceDataIds();
           await app.prepareImportedFonts();
           if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
+          // The font chooser is an intentional user step, not a busy state.
+          hideImportLoading();
           const selection=await app.fontSettings.choose();
+          showImportLoading();
           if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
           if(selection)app.fontSettings.restore(selection);
           app.setStatus('📥 正在应用文本和字体，请稍候…');
@@ -329,7 +347,7 @@ app.jsonFileInput.addEventListener('change', async e => {
           app.mergeApi.unmergeLocked = true;
           committed=true;
           let previewError=null;
-          try{await app.refreshImportedPageBackgrounds();}catch(error){previewError=error;console.warn('PDF预览未更新，JSON替换结果已保留:',error);}
+          try{await app.refreshImportedPageBackgrounds();await app.sessionApi.waitForPage();}catch(error){previewError=error;console.warn('PDF预览未更新，JSON替换结果已保留:',error);}
           if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.setStatus(`📥 已导入 JSON · 更新 ${count} 处文本${app.fontSettings.enabled?' · 字体已应用到全部页面':''}${previewError?'（PDF预览未完成）':''}`);
         } catch (err) {
           if (app.pdfDoc === sourceDoc && sequence === jsonImportSequence) {
@@ -343,7 +361,11 @@ app.jsonFileInput.addEventListener('change', async e => {
           }
           console.error('JSON 导入失败:', err);
         } finally {
-        finishHistory?.(committed);
+        // A successful import establishes the styling baseline. Neither the
+        // import nor earlier merge operations may be undone across this boundary.
+        finishHistory?.(false);
+        if(committed&&app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.sessionApi.resetHistory();
+        if(importLoading.dataset.sequence===String(sequence))hideImportLoading();
         if(app.jsonFileInput.dataset.importing===String(sequence)){
           delete app.jsonFileInput.dataset.importing;
           if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.updateUnmergeBtn();
@@ -353,13 +375,17 @@ app.jsonFileInput.addEventListener('change', async e => {
       };
       reader.onerror = () => {
         finishHistory?.(false);
+        if(importLoading.dataset.sequence===String(sequence))hideImportLoading();
         if(app.jsonFileInput.dataset.importing!==String(sequence))return;
         delete app.jsonFileInput.dataset.importing;
+        hideImportLoading();
         app.updateUnmergeBtn();
         e.target.value='';
         app.setStatus('❌ JSON 文件读取失败');
       };
-      reader.readAsText(file, 'utf-8');
+      reader.onabort=reader.onerror;
+      try{reader.readAsText(file, 'utf-8');}
+      catch(error){reader.onerror();app.setStatus('❌ JSON 文件读取失败：'+error.message);}
     });
 
 const assignPageElementIds = (pageDiv, pageNum) => {
