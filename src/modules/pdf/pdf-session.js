@@ -203,6 +203,60 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         app.viewerContainer.scrollTop+=rect.top-container.top+state.scroll.y*rect.height;
       }
     };
+    const canRestoreInPlace=state=>state.zoom===app.currentZoom
+      &&state.locked===app.mergeApi.unmergeLocked
+      &&JSON.stringify(state.texts)===JSON.stringify([...app.importedTexts])
+      &&JSON.stringify(state.fonts)===JSON.stringify(app.fontSettings.snapshot());
+    const restoreInPlace=async state=>{
+      const current=app.mergeRecords,doc=app.pdfDoc;
+      const mergesChanged=JSON.stringify(current.map(copyRecord))!==JSON.stringify(state.merges);
+      const oldRegions=app.regionEditor.snapshot(),pages=new Set();
+      const before=new Map(oldRegions.overrides),after=new Map(state.regions.overrides);
+      for(const id of new Set([...before.keys(),...after.keys()])){
+        if(JSON.stringify(before.get(id))!==JSON.stringify(after.get(id)))pages.add(Number(/^p(\d+)-/.exec(id)?.[1]));
+      }
+      if(mergesChanged){
+        for(const record of [...current,...state.merges])pages.add(record.pageNum);
+        // Restore original selection spans in the existing text layer. The
+        // original PDF, workers and embedded fonts remain loaded.
+        for(const pageNum of pages){
+          const layer=app.getPageDiv(pageNum)?.querySelector('.textLayer');
+          if(!layer)continue;
+          const originals=new Map();
+          const visit=record=>{
+            for(const saved of record.savedSpans||[])originals.set(saved.dataset?.sourceIndex||saved.dataset?.id||saved.index,saved);
+            for(const child of record.absorbedMergeRecords||[])visit(child);
+          };
+          current.filter(record=>record.pageNum===pageNum).forEach(visit);
+          app.clearMergeArtifacts(pageNum);
+          const existing=new Set([...layer.querySelectorAll('span')].map(span=>span.dataset.sourceIndex||span.dataset.id));
+          for(const [id,saved]of originals)if(!existing.has(id)){layer.append(app.restoreSpanFromSaved(saved));existing.add(id);}
+        }
+        app.mergeRecords=state.merges.map(copyRecord);
+        // Keep the serial monotonic within the loaded document.
+        const serial=rows=>{for(const row of rows){app.mergeRecordSerial=Math.max(app.mergeRecordSerial,Number(/-m(\d+)$/.exec(row.dataId)?.[1])||0);serial(row.absorbedMergeRecords||[]);}};
+        serial(app.mergeRecords);
+      }
+      app.regionResize.reset();app.regionEditor.restore(state.regions);
+      const edited=app.importedTexts.size||app.fontSettings.enabled||app.regionEditor.size||oldRegions.overrides.length;
+      for(const pageNum of pages){
+        if(doc!==app.pdfDoc)throw new Error('PDF 已切换');
+        if(edited){
+          app.invalidateImportedBackground(pageNum);
+          await app.prepareImportedReplacementLayouts(pageNum);
+        }
+        if(mergesChanged)app.refreshMergeCovers(pageNum);
+        app.assignContentDataIds(pageNum);
+        if(edited){
+          app.applyImportedTexts(pageNum,{deferBackground:true});
+          await app.refreshImportedPageBackgrounds(pageNum,{layoutsPrepared:true});
+        }
+      }
+      app.setSpanBoundariesVisible(!!state.boundaries);
+      if(app.mergeMode!==!!state.mergeMode)app.toggleMergeMode();
+      if(app.unmergeMode!==!!state.unmergeMode)app.toggleUnmergeMode();
+      app.updateUnmergeBtn();app.regionEditor.refresh();app.overflowApi.scan();
+    };
     const run=async (action,{modal=true}={})=>{
       idle();busy=true;updateHistory();saveButton.disabled=restoreButton.disabled=true;
       const frozen=[];
@@ -269,7 +323,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         try{
           // Rebuild the original text layer so removed spans and imported
           // drawing layers cannot leak into the restored revision.
-          await apply({state,pdf});
+          if(canRestoreInPlace(state))await restoreInPlace(state);
+          else await apply({state,pdf});
           from.pop();to.push(entry);
           app.setStatus((undo?'已撤销：':'已重做：')+entry.label);
           return true;

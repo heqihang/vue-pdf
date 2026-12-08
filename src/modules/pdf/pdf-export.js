@@ -155,6 +155,7 @@ const setPdfOpenFirstPage = doc => {
       doc.catalog.set(PDFLib.PDFName.of('OpenAction'),doc.context.obj([first.ref,PDFLib.PDFName.of('XYZ'),x,y+height,null]));
     };
 
+const previewRevisions=new WeakMap();
 const generateEditedPdf = async (options={}) => {
       const onlyPage=Number.isInteger(options.pageNum)&&options.pageNum>0&&options.pageNum<=app.pdfDoc.numPages?options.pageNum:null;
       await app.prepareImportedFonts();
@@ -171,6 +172,19 @@ const generateEditedPdf = async (options={}) => {
       });
       if (editedMerges.length === 0 && plainImportedEdits.length === 0) return null;
 
+      // Repeated undo/redo often revisits the exact same page layout.
+      // Cache only small single-page vector PDFs, scoped to the source document.
+      const sourceDoc=app.pdfDoc;
+      const revisionKey=options.preview&&onlyPage?JSON.stringify({
+        page:onlyPage,fonts:app.fontSettings.snapshot(),edits:plainImportedEdits,
+        regions:app.regionEditor.snapshot(),
+        merges:editedMerges.map(record=>Object.fromEntries(['dataId','mergedText','leftPt','topPt','widthPt','heightPt','fontSizePt','lineHeightPt','fontFamily','importedFontFamily','fontColor','fontWeight','fontStyle','originalFontName','replacementFontName','replacementFixed','replacementFlow'].map(key=>[key,record[key]])))
+      }):null;
+      const revisions=previewRevisions.get(sourceDoc);
+      if(revisionKey&&revisions?.has(revisionKey)){
+        const cached=revisions.get(revisionKey);revisions.delete(revisionKey);revisions.set(revisionKey,cached);
+        return cached;
+      }
       const pdfLibDoc = await app.loadEditablePdf();
       const pages = pdfLibDoc.getPages();
       const fontCache = new Map();
@@ -363,7 +377,7 @@ const generateEditedPdf = async (options={}) => {
         const [page]=await outputDoc.copyPages(pdfLibDoc,[onlyPage-1]);outputDoc.addPage(page);
       }
       // 对象流可压缩新增的页面指令和资源索引；不影响 PDF 阅读器兼容性。
-      return {
+      const result = {
         bytes: await outputDoc.save({
           useObjectStreams: true
         }),
@@ -373,6 +387,16 @@ const generateEditedPdf = async (options={}) => {
         vectorTextCount,
         rasterFallbackCount
       };
+      if(revisionKey&&sourceDoc===app.pdfDoc&&result.bytes.byteLength<=8*1024*1024){
+        const cache=previewRevisions.get(sourceDoc)||new Map();
+        cache.set(revisionKey,result);
+        let total=[...cache.values()].reduce((sum,row)=>sum+row.bytes.byteLength,0);
+        while(cache.size>4||total>24*1024*1024){
+          const key=cache.keys().next().value;total-=cache.get(key).bytes.byteLength;cache.delete(key);
+        }
+        previewRevisions.set(sourceDoc,cache);
+      }
+      return result;
     };
 
 app.downloadBtn.addEventListener('click', async () => {
