@@ -32,6 +32,7 @@ watch(() => props.open, async open => {
             <h3 id="shortcutEditTitle">选框与区域编辑</h3>
             <p id="shortcutHelpNote">成功导入 JSON 后，在显示边界的编辑状态下生效。先点击 PDF 编辑区；输入框、工具栏和弹窗内保留正常键盘操作。</p>
             <table><thead><tr><th scope="col">快捷键</th><th scope="col">功能</th></tr></thead><tbody>
+                <tr><td><kbd>Ctrl</kbd> + 单击</td><td>多选或取消选中同页区域；右键可应用到相同组合</td></tr>
                 <tr><td><kbd>空格</kbd></td><td>选中当前页第一个框</td></tr>
                 <tr><td><kbd>Tab</kbd></td><td>选中下一个框，可跨页</td></tr>
                 <tr><td><kbd>Shift</kbd> + <kbd>Tab</kbd></td><td>选中上一个框，可跨页</td></tr>
