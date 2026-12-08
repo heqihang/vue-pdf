@@ -55,7 +55,7 @@ const normalizeImportedSegments = async (segments, scheme) => {
 };
 
 
-const buildJsonSegmentsForPage = async pageNum => {
+const buildJsonSegmentsForPage = async (pageNum,{replacementState=false,onlyReplaced=false}={}) => {
       const textContent = await app.getPageTextContent(pageNum);
       const pageMerges = app.mergeRecords.filter(record => record.pageNum === pageNum);
       const removedIndices = new Set();
@@ -69,6 +69,7 @@ const buildJsonSegmentsForPage = async pageNum => {
           id: mergeId,
           page: pageNum,
           text: importedTexts.has(mergeId) ? importedTexts.get(mergeId) : record.mergedText,
+          _originalText: record._initialText ?? app.joinMergedTextParts(sourceIndices.map(index=>textContent.items.filter(item=>item.str?.trim())[index-1]?.str||'')),
           _indices: sourceIndices,
           _order: sourceIndices.length ? Math.min(...sourceIndices) : Number.MAX_SAFE_INTEGER,
           _mergeOrder: m
@@ -86,6 +87,7 @@ const buildJsonSegmentsForPage = async pageNum => {
             id: sourceId,
             page: pageNum,
             text: importedTexts.has(sourceId) ? importedTexts.get(sourceId) : item.str,
+            _originalText: item.str,
             _indices: [sourceIndex],
             _order: sourceIndex,
             _mergeOrder: -1
@@ -120,17 +122,18 @@ const buildJsonSegmentsForPage = async pageNum => {
         } else if (owners.length && owners.every(row => row._indices.every(index => indices.includes(index)))) {
           // 一个链接跨多个未合并片段且被单独修改时，仍保留其完整译文。
           rows = rows.filter(row => !owners.includes(row));
-          rows.push({id: annotation.id, page: pageNum, text, _indices: indices,
+          rows.push({id: annotation.id, page: pageNum, text, _originalText: annotation.text, _indices: indices,
             _order: Math.min(...indices), _mergeOrder: Number.MAX_SAFE_INTEGER});
           indices.forEach(index => annotationCovered.add(index));
         }
       }
       rows.sort((a, b) => a._order - b._order || a._mergeOrder - b._mergeOrder);
-      return rows.map(row => ({
+      return rows.filter(row=>!onlyReplaced||row.text!==row._originalText).map(row => ({
         id: row.id,
         page: row.page,
         text: row.text,
-        canBeTranslated: true
+        canBeTranslated: true,
+        ...(replacementState?{replaced:row.text!==row._originalText}:{})
       }));
     };
 

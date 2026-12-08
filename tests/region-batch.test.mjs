@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Window } from 'happy-dom'
 import { PDFRegionEditor } from '../src/modules/pdf/pdf-region-editor.js'
 
-async function fixture(failPreview = false, moved = true, pending = false) {
+async function fixture(failPreview = false, moved = true, pending = false,unchangedTarget=false,unchangedSource=false) {
   const browser = new Window(), document = browser.document
   globalThis.getComputedStyle = browser.getComputedStyle.bind(browser)
   document.body.innerHTML = '<div id="container" class="show-span-boundaries"><div id="viewer"><div class="page" data-page-number="1"><span data-id="p1-1" data-span-boundary="1" style="font-size:20px">Full…</span></div></div></div>'
@@ -20,7 +20,7 @@ async function fixture(failPreview = false, moved = true, pending = false) {
     pdfDoc:{numPages:2},mergeApi:{unmergeLocked:true},mergeRecords:[],smartMerge:{running:false},regionResize:{selectionChanged(){},reset(){}},
     importedTexts:new Map([['p1-1','Same complete content']]),overflowApi:{getLayout:()=>null,scan(){}},
     pdfViewer:{getPageView:index=>index===0?view:{viewport:{scale:2}}},getPageScale:()=>2,
-    getPlainReplacementLayouts:async p=>layouts[p-1],buildJsonSegmentsForPage:async p=>rows[p-1],
+    getPlainReplacementLayouts:async p=>layouts[p-1],buildJsonSegmentsForPage:async p=>rows[p-1].map(row=>({...row,replaced:row.id==='p1-1'?!unchangedSource:row.id==='p2-1'?!unchangedTarget:false})),
     prepareImportedReplacementLayouts:async()=>{},yieldPdfUi:async()=>{},
     invalidateImportedBackground:p=>invalidated.push(p),applyImportedTexts:()=>{},
     refreshImportedPageBackgrounds:async p=>{painted.push(p);if(failOnce){failOnce=false;throw new Error('Preview failed')}},
@@ -61,7 +61,7 @@ test('右键应用到所有相同内容同步完整逻辑同文的字号、行�
     }
     assert.deepEqual(f.invalidated,[1,2]);assert.deepEqual(f.painted,[1])
     assert.equal(f.history.length,1);assert.equal(f.history[0].before.overrides.length,1)
-    assert.match(f.status,/2 个同内容区域/);assert.equal(f.dialog.open,false)
+    assert.match(f.status,/2 个内容相同的已替换区域/);assert.equal(f.dialog.open,false)
     // 已撤销源框修改时，再应用到所有相同内容必须读取新状态，不能重复累加之前的位移。
     f.app.regionEditor.remove('p1-1')
     await f.invoke()
@@ -90,4 +90,17 @@ test('批量预览失败时还原所有区域且不产生部分成功的历史�
     assert.equal(f.app.regionEditor.editing,false)
     assert.equal(f.app.regionEditor.canEdit,true)
   }finally{await f.browser.happyDOM.close()}
+})
+
+
+test('单区域应用跳过未替换的相同文字，字号或位置编辑也不会使其参与',async()=>{
+ const f=await fixture(false,true,false,true)
+ try{assert.deepEqual(f.app.regionEditor.snapshot().overrides.map(row=>row[0]),['p1-1'])}
+ finally{await f.browser.happyDOM.close()}
+})
+
+test('未替换的源区域不启动批量应用，不产生历史记录',async()=>{
+ const f=await fixture(false,true,false,false,true)
+ try{assert.deepEqual(f.app.regionEditor.snapshot().overrides.map(row=>row[0]),['p1-1']);assert.equal(f.history.length,0);assert.match(f.status,/未实际替换文字/)}
+ finally{await f.browser.happyDOM.close()}
 })

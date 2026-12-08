@@ -336,7 +336,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const applyMatching=async(requested,group=false)=>{
       if(!canEdit()||!requested||busy||batchPending||dialog.open||app.regionResize?.dragging||requested.doc!==app.pdfDoc)return;
       const {id,pageNum,doc}=requested,sequence=generation;
-      let source,before;const sources=new Map();let combinationCount=0;
+      let source,before;const sources=new Map();let combinationCount=0,skippedSelected=0;
       const changedPages=new Set();let finishHistory,committed=false;
       const valid=()=>{if(doc!==app.pdfDoc||sequence!==generation)throw new Error('PDF 已切换，批量修改已停止。');};
       const progress=text=>{batchMessage.textContent=text;};
@@ -348,6 +348,11 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(!canEdit())throw new Error('请在可编辑模式下使用应用到所有相同内容。');
         const ids=group?requested.ids:[id];
         if(group&&ids.length<2)throw new Error('请先按住 Ctrl 单击，选中同页的多个区域。');
+        const sourceRows=await app.buildJsonSegmentsForPage(pageNum,{replacementState:true});valid();
+        const replacedSources=new Set(sourceRows.filter(row=>row.replaced).map(row=>row.id));
+        const changedSourceCount=ids.filter(id=>replacedSources.has(id)).length;
+        if(!changedSourceCount)throw new Error('所选区域未实际替换文字，不参与批量应用。');
+        skippedSelected=group?0:ids.length-changedSourceCount;
         for(const sourceId of ids){
           const element=sourceId===id&&requested.element?.isConnected?requested.element:[...app.viewerDiv.querySelectorAll(selector)].find(element=>regionId(element)===sourceId);
           const current=element?await resolve(element):await resolveRow({id:sourceId,page:pageNum},{doc});valid();
@@ -357,20 +362,24 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         source=sources.get(id);
         before={overrides:[...overrides],edited:[...edited]};busy=true;app.regionResize?.reset();
         progress(group?'正在查找整份 PDF 中的相同组合…':'正在查找整份 PDF 中的相同内容…');await app.yieldPdfUi();
-        const sourceRows=await app.buildJsonSegmentsForPage(pageNum);valid();
         const key=textKey(sourceRows.find(row=>row.id===source.id)?.text??source.text);
         if(!key)throw new Error('空白内容不能进行批量应用。');
         const templates=group?(await groupRows(pageNum,sourceRows)).filter(row=>sources.has(row.id)):[];valid();
         if(group&&templates.length!==sources.size)throw new Error('部分所选区域缺少独立内容或原始位置，无法匹配组合。');
         const matches=[];
         for(let number=1;number<=doc.numPages;number++){
-          const rows=number===pageNum?sourceRows:await app.buildJsonSegmentsForPage(number);valid();
+          const rows=number===pageNum?sourceRows:await app.buildJsonSegmentsForPage(number,{replacementState:true});valid();
           if(group){
             const candidates=await groupRows(number,rows);valid();
-            const groups=PDFRegionGroup.match(templates,candidates);combinationCount+=groups.length;
+            const groups=PDFRegionGroup.match(templates,candidates);
             const byId=new Map(rows.map(row=>[row.id,row]));
-            for(const pairs of groups)for(const pair of pairs)matches.push({row:byId.get(pair.targetId),source:sources.get(pair.sourceId)});
-          }else matches.push(...rows.filter(row=>textKey(row.text)===key).map(row=>({row,source})));
+            for(const pairs of groups){
+              // 以整个组合判断是否替换过文字；活动组合内所选成员一同跟随，整组原文不受影响。
+              if(!pairs.some(pair=>byId.get(pair.targetId)?.replaced))continue;
+              combinationCount++;
+              for(const pair of pairs)matches.push({row:byId.get(pair.targetId),source:sources.get(pair.sourceId)});
+            }
+          }else matches.push(...rows.filter(row=>row.replaced&&textKey(row.text)===key).map(row=>({row,source})));
           if(number%8===0){progress(`正在查找：${number} / ${doc.numPages} 页…`);await app.yieldPdfUi();valid();}
         }
         if(!matches.length)throw new Error(group?'没有找到布局结构及相对位置明确对应的组合。':'没有找到内容相同的文字区域。');
@@ -393,7 +402,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           else app.invalidateImportedBackground(pageNum);
           valid();await app.yieldPdfUi();valid();
         }
-        committed=true;app.setStatus(group?`已应用到 ${combinationCount} 个相同组合，共 ${updates.length} 个区域，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`:`已应用到所有相同内容：${updates.length} 个同内容区域，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`);
+        committed=true;
+        const summary=group?`已应用到 ${combinationCount} 个含替换文字的组合，共 ${updates.length} 个所选成员，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`:`已应用到 ${updates.length} 个内容相同的已替换区域，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`;
+        app.setStatus(summary+(skippedSelected?` 已跳过 ${skippedSelected} 个未替换的选中区域。`:''));
       }catch(err){
         if(doc===app.pdfDoc&&sequence===generation){
           if(changedPages.size){
