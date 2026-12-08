@@ -303,16 +303,23 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(!element)throw new Error(`无法读取文字区域 ${row.id}，未应用批量修改。`);
       return resolve(element);
     };
-    const groupRows=async(pageNum,rows,keys)=>{
+    const groupRows=async(pageNum,rows)=>{
       const content=await app.getPageTextContent(pageNum),items=content.items.filter(item=>item.str?.trim()),page=await app.pdfDoc.getPage(pageNum);
       const records=new Map(app.mergeRecords.filter(record=>record.pageNum===pageNum).map(record=>[record.dataId,record]));
-      const shapes=new Set([...keys].map(PDFRegionGroup.numberShape).filter(Boolean));
-      const eligible=row=>keys.has(textKey(row.text))||shapes.has(PDFRegionGroup.numberShape(row.text));
-      const annotations=rows.some(row=>eligible(row)&&/-a-/.test(row.id))?await app.getPageAnnotationTexts(pageNum):[];
-      return rows.filter(eligible).flatMap(row=>{
+      // 全部逻辑区域参与候选；不能先按文案过滤，否则任意文案的布局匹配永远无法命中。
+      const annotations=rows.some(row=>/-a-/.test(row.id))?await app.getPageAnnotationTexts(pageNum):[];
+      try{await app.getReplacementRules?.(pageNum);}catch(error){console.warn('组合表格结构读取失败，改用文字位置匹配:',error);}
+      return rows.flatMap(row=>{
         const record=records.get(row.id),index=Number(/^p\d+-(\d+)$/.exec(row.id)?.[1]),item=items[index-1],annotation=annotations.find(value=>value.id===row.id);
+        const sources=record?app.getMergeSourceIndices(record).map(index=>items[index-1]).filter(Boolean):item?[item]:annotation?.sourceItems.map(source=>source.item)||[];
+        const first=sources[0],size=record?.fontSizePt||Math.hypot(first?.transform[0]||0,first?.transform[1]||0)||Math.abs(first?.height||0);
         const anchor=record?{x:record.leftPt,y:record.topPt}:item?{x:item.transform[4],y:page.view[3]-page.view[1]-item.transform[5]}:annotation?{x:annotation.bounds.x,y:page.view[3]-page.view[1]-annotation.bounds.y-annotation.bounds.height}:null;
-        return anchor?[{...row,key:textKey(row.text),anchor}]:[];
+        if(!anchor||!first)return [];
+        const left=Math.min(...sources.map(item=>item.transform[4])),right=Math.max(...sources.map(item=>item.transform[4]+Math.abs(item.width||0)));
+        const cell=page.rotate%360===0?app.getReplacementCell?.(pageNum,left-page.view[0],right-page.view[0],first.transform[5]-page.view[1]):null;
+        const role={kind:record?'merged':annotation?'annotation':'text',size,angle:Math.atan2(first.transform[1],first.transform[0]),
+          lines:record?.originalLines?.length||1,cell:cell?{left:cell.left,right:cell.right,top:cell.top,bottom:cell.bottom}:null};
+        return [{...row,key:textKey(row.text),anchor,role}];
       });
     };
     const appliedStyle=(source,current)=>{
@@ -353,21 +360,20 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const sourceRows=await app.buildJsonSegmentsForPage(pageNum);valid();
         const key=textKey(sourceRows.find(row=>row.id===source.id)?.text??source.text);
         if(!key)throw new Error('空白内容不能进行批量应用。');
-        const keys=new Set(sourceRows.filter(row=>sources.has(row.id)).map(row=>textKey(row.text)));
-        const templates=group?(await groupRows(pageNum,sourceRows,keys)).filter(row=>sources.has(row.id)):[];valid();
+        const templates=group?(await groupRows(pageNum,sourceRows)).filter(row=>sources.has(row.id)):[];valid();
         if(group&&templates.length!==sources.size)throw new Error('部分所选区域缺少独立内容或原始位置，无法匹配组合。');
         const matches=[];
         for(let number=1;number<=doc.numPages;number++){
           const rows=number===pageNum?sourceRows:await app.buildJsonSegmentsForPage(number);valid();
           if(group){
-            const candidates=await groupRows(number,rows,keys);valid();
+            const candidates=await groupRows(number,rows);valid();
             const groups=PDFRegionGroup.match(templates,candidates);combinationCount+=groups.length;
             const byId=new Map(rows.map(row=>[row.id,row]));
             for(const pairs of groups)for(const pair of pairs)matches.push({row:byId.get(pair.targetId),source:sources.get(pair.sourceId)});
           }else matches.push(...rows.filter(row=>textKey(row.text)===key).map(row=>({row,source})));
           if(number%8===0){progress(`正在查找：${number} / ${doc.numPages} 页…`);await app.yieldPdfUi();valid();}
         }
-        if(!matches.length)throw new Error(group?'没有找到内容及排列关系相同的组合。':'没有找到内容相同的文字区域。');
+        if(!matches.length)throw new Error(group?'没有找到布局结构及相对位置明确对应的组合。':'没有找到内容相同的文字区域。');
         const updates=[],prepared=new Set();
         for(const {row,source:template}of matches){
           if(!prepared.has(row.page)){await app.prepareImportedReplacementLayouts(row.page);prepared.add(row.page);valid();}

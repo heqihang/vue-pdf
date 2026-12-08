@@ -28,7 +28,7 @@ test('同文忽略英文大小写、尾部分隔下划线、全半角及换行�
  const rows=[...refs,row('x','Single dose administration_',38.5,217),row('y','dlt',92.5,217),row('z','observation\nperiod（',110.5,217)]
  const groups=PDFRegionGroup.match(refs,rows)
  assert.equal(groups.length,2)
- assert.deepEqual(groups[0].map(x=>x.targetId).sort(),['x','y','z'])
+ assert.ok(groups.some(group=>group.map(x=>x.targetId).sort().join(',')==='x,y,z'))
  assert.equal(PDFRegionGroup.key('观察 \n 期'),PDFRegionGroup.key('观察期'))
  assert.equal(PDFRegionGroup.key('\u200bObservation\u00a0period（_'),PDFRegionGroup.key('observation period('))
 })
@@ -49,12 +49,39 @@ test('三块固定文字定位后，第四块D1/V1可匹配D8/V2和D15/V3，不�
  assert.ok(pairs.some(p=>p.sourceId==='d'&&p.targetId==='v2'&&p.variable))
 })
 
-test('单项或固定锚点不足时不放宽编号；不同结构、不同正文、偏离原位置仍不匹配',()=>{
+test('文字仅作辅助：两块固定文字定位后，其他槽位允许任意文案，但偏离原位置不匹配',()=>{
  const short=[row('a','Label',10,20),row('b','D1)_V1',50,20)]
- assert.equal(PDFRegionGroup.match(short,[row('x','Label',10,100),row('y','D8)_V2',50,100)]).length,0)
- const refs=[row('a','A',10,20),row('b','B',40,20),row('c','D1)_V1',70,20)]
- for(const bad of [row('z','X8)_V2',70,100),row('z','D8)_V2',90,100),row('z','different words',70,100)]){
-  assert.equal(PDFRegionGroup.match(refs,[row('x','A',10,100),row('y','B',40,100),bad]).length,0)
+ assert.equal(PDFRegionGroup.match(short,[row('x','Label',10,100),row('y','随访',50,100)]).length,0)
+ const refs=[row('a','A',10,20),row('b','B',40,20),row('c','Source',70,20)]
+ for(const text of ['Visit completed','任意中文内容','D8)_V2','Αθήνα','—']){
+  assert.equal(PDFRegionGroup.match(refs,[row('x','A',10,100),row('y','B',40,100),row('z',text,70,100)]).length,1)
  }
+ assert.equal(PDFRegionGroup.match(refs,[row('x','A',10,100),row('y','B',40,100),row('z','Other',90,100)]).length,0)
  assert.notEqual(PDFRegionGroup.key('D1)_V1'),PDFRegionGroup.key('D8)_V2'))
+})
+
+const structured=(id,key,x,y,cell,size=12)=>({...row(id,key,x,y),role:{kind:'text',size,angle:0,lines:1,cell}})
+const cellA={left:0,right:220,top:0,bottom:40},cellB={left:200,right:420,top:100,bottom:140}
+const refs=['姓名','状态','地点','备注'].map((text,i)=>structured('s'+i,text,10+i*50,10,cellA))
+const values=['Rana','Completed','Αθήνα','—'].map((text,i)=>structured('t'+i,text,210+i*50,110,cellB))
+
+test('四块文案全部不同仍按完整位置、字号和单元格结构匹配，不依赖语言或编号格式',()=>{
+ const groups=PDFRegionGroup.match(refs,[...refs,...values])
+ assert.equal(groups.length,2)
+ assert.ok(groups.some(group=>group.every(pair=>pair.variable)&&group.length===4))
+})
+
+test('结构不同、字号不同、缺少成员和重叠歧义不误配',()=>{
+ const topology=values.map((value,i)=>({...value,role:{...value.role,cell:i===3?{left:350,right:450,top:100,bottom:140}:value.role.cell}}))
+ const wrongSize=values.map(value=>({...value,role:{...value.role,size:30}}))
+ for(const rows of [topology,wrongSize,values.slice(0,3),[...values,{...values[1],id:'duplicate'}]]){
+  assert.equal(PDFRegionGroup.match(refs,rows).length,0)
+ }
+})
+
+test('无表格的三块区域可按原始排版和几何结构匹配',()=>{
+ const a=refs.slice(0,3).map(value=>({...value,role:{...value.role,cell:null}}))
+ const b=values.slice(0,3).map(value=>({...value,role:{...value.role,cell:null}}))
+ assert.equal(PDFRegionGroup.match(a,b).length,1)
+ assert.equal(PDFRegionGroup.match(a.slice(0,2),b.slice(0,2)).length,0)
 })
