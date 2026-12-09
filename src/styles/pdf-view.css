@@ -679,6 +679,10 @@
         .pdf-region-dialog .region-error { color:#b42318; min-height:1.5em; font-size:13px; }
         .pdf-region-dialog button:disabled { opacity:.6; cursor:wait; }
         .pdf-font-dialog.pdf-region-dialog .font-actions { flex-wrap:wrap; gap:8px; }
+        .pdf-region-marquee { position:fixed; z-index:10990; pointer-events:none; box-sizing:border-box; border:1px solid #2878ed; background:rgb(40 120 237 / 10%); }
+        .pdf-region-marquee[hidden] { display:none; }
+        .region-marquee-active,.region-marquee-active * { user-select:none !important; cursor:crosshair !important; }
+        @media print { .pdf-region-marquee { display:none !important; } }
         .pdf-region-context-menu { position:fixed; z-index:11000; padding:5px; min-width:130px; border:1px solid #dbe1e9; border-radius:8px; background:#fff; box-shadow:0 6px 24px #15233b26; }
         .pdf-region-context-menu[hidden],.pdf-region-context-menu button[hidden] { display:none; }
         .history-loading[data-region-batch-loading] { inset:0; z-index:12000; }

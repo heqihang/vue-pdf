@@ -29,6 +29,23 @@ const structuralRole=(a,b)=>{
 };
 export const PDFRegionGroup=Object.freeze({
   key:contentKey,
+  // 单选也保留原始同排上下文；只用于定位，不扩大实际修改范围。
+  context(id,rows){
+    const source=rows.find(row=>row.id===id);
+    if(!source||!validRow(source))return [];
+    const size=source.role?.size||12;
+    const line=rows.filter(row=>validRow(row)&&basicRole(source,row)
+      &&Math.abs(row.anchor.y-source.anchor.y)<=Math.max(2,size*.25)
+      &&(!source.role?.cell||row.role?.cell&&sameCell(source.role.cell,row.role.cell)))
+      .sort((a,b)=>a.anchor.x-b.anchor.x);
+    const index=line.findIndex(row=>row.id===id);if(index<0)return [];
+    const connected=(a,b)=>b.anchor.x-a.anchor.x-(a.role?.width||a.role?.size||12)<=Math.max(12,size*2);
+    let start=index,end=index;
+    while(start>0&&index-start<8&&connected(line[start-1],line[start]))start--;
+    while(end+1<line.length&&end-index<8&&connected(line[end],line[end+1]))end++;
+    const result=line.slice(start,end+1);
+    return result.length>1?result:[];
+  },
   match(templates,rows,tolerance=4){
     if(templates.length<2||templates.some(row=>!validRow(row)))return [];
     templates=templates.map(row=>({...row,key:contentKey(row.key)}));

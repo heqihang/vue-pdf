@@ -8,7 +8,7 @@ test('含替换文字的组合内未改字成员也跟随；整组未替换仍�
  globalThis.getComputedStyle=browser.getComputedStyle.bind(browser)
  document.body.innerHTML='<div id="c" class="show-span-boundaries"><div id="v"><div class="page" data-page-number="1"></div></div></div>'
  const names=['First','Fixed token','Third','Last'],items=p=>Array.from({length:p===1?4:8},(_,i)=>({str:names[i%4],transform:[12,0,0,12,10+(i%4)*40+(p===2?200:0),800-(20+(p===2?100:0)+Math.floor(i/4)*100)],width:25,height:12,fontName:'f'}))
- const rows=p=>items(p).map((item,i)=>({id:`p${p}-${i+1}`,page:p,text:i===0?(p===1?'Translated first':'Other replacement'):item.str,replaced:i===0}))
+ const rows=p=>items(p).map((item,i)=>({id:`p${p}-${i+1}`,page:p,text:i===0?(p===1?'Translated first':'Other replacement'):i%4===3?`Visit ${p}-${i}`:item.str,replaced:i===0}))
  const layouts=p=>new Map(items(p).map((item,i)=>[`p${p}-${i+1}`,{x:item.transform[4],top:800-item.transform[5],width:25,height:30,fontSize:12,lineHeight:14,baselineOffset:8,singleLine:false,text:item.str}]))
  const view=document.querySelector('.page'),history=[],status=[]
  for(let i=0;i<4;i++){const span=document.createElement('span');span.dataset.id=`p1-${i+1}`;span.dataset.spanBoundary='1';span.textContent=rows(1)[i].text;view.append(span)}
@@ -26,6 +26,7 @@ test('含替换文字的组合内未改字成员也跟随；整组未替换仍�
   })
   assert.equal(app.regionEditor.selectedIds.length,4)
   spans[1].dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
+  const menu=document.querySelector('.pdf-region-context-menu');assert.equal(menu.querySelectorAll('button').length,1);assert.equal(menu.querySelector('button').textContent,'将所选区域应用到相同组合')
   document.querySelector('[data-apply-group]').click()
   for(let i=0;i<200&&!document.querySelector('[data-region-batch-loading]').hidden;i++)await new Promise(r=>setTimeout(r,5))
   const after=new Map(app.regionEditor.snapshot().overrides)
@@ -38,5 +39,25 @@ test('含替换文字的组合内未改字成员也跟随；整组未替换仍�
   }
   assert.match(status.at(-1),/2 个含替换文字的组合，共 8 个所选成员/)
   assert.ok(!status.at(-1).includes('已跳过'))
+  // 先应用前三项，再单独应用末项；末项未改字且目标文案不同，也必须按原始上下文定位。
+  document.dispatchEvent(new browser.KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+  for(let i=0;i<3;i++)spans[i].dispatchEvent(new browser.MouseEvent('click',{bubbles:true,ctrlKey:i>0}))
+  const apply=async span=>{
+   span.dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
+   document.querySelector('[data-apply-group]').click()
+   for(let i=0;i<200&&!document.querySelector('[data-region-batch-loading]').hidden;i++)await new Promise(r=>setTimeout(r,5))
+  }
+  await apply(spans[0]);assert.equal(history.length,2)
+  document.dispatchEvent(new browser.KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+  const last=app.regionEditor.get('p1-4')
+  app.regionEditor.set('p1-4',{...last,fontSize:19,frame:{...last.frame,x:last.frame.x+17,offsetX:last.frame.offsetX+17,width:77}})
+  spans[3].dispatchEvent(new browser.MouseEvent('click',{bubbles:true}))
+  const previous=structuredClone(app.regionEditor.get('p2-1'))
+  await apply(spans[3]);assert.equal(history.length,3)
+  const target=app.regionEditor.get('p2-4')
+  assert.equal(target.fontSize,19);assert.equal(target.frame.offsetX,57);assert.equal(target.frame.width,77)
+  assert.deepEqual(app.regionEditor.get('p2-1'),previous,'single selection must not rewrite its contextual neighbours')
+  assert.equal(app.regionEditor.get('p2-8'),undefined,'fully untranslated context must stay untouched')
+  assert.equal(rows(2)[3].text,'Visit 2-3','target wording must stay intact')
  }finally{await browser.happyDOM.close()}
 })

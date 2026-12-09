@@ -27,7 +27,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const form = dialog.querySelector('form'), error = dialog.querySelector('.region-error');
     const menu=document.createElement('div');
     menu.className='pdf-region-context-menu';menu.hidden=true;menu.setAttribute('role','menu');menu.setAttribute('aria-label','文字区域操作');
-    menu.innerHTML='<button type="button" role="menuitem" data-apply-single>应用到所有相同内容</button><button type="button" role="menuitem" data-apply-group hidden>将所选区域应用到相同组合</button>';
+    menu.innerHTML='<button type="button" role="menuitem" data-apply-group>将所选区域应用到相同组合</button>';
     const batchLoading=document.createElement('div');
     batchLoading.className='history-loading';batchLoading.hidden=true;batchLoading.dataset.regionBatchLoading='1';batchLoading.setAttribute('role','status');batchLoading.setAttribute('aria-live','polite');
     batchLoading.innerHTML='<div class="history-loading-card"><div class="loading-spinner" aria-hidden="true"></div><span>正在查找相同内容…</span></div>';
@@ -82,7 +82,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
         if(canEdit()&&element.dataset.textOverflow!=='1'){
           element.setAttribute('tabindex','0');element.setAttribute('role','button');
-          element.setAttribute('title','单击选中，Ctrl＋单击多选；空格选中本页首框，Tab下一个，Shift＋Tab上一个；双击或Enter调整字号和行间距');
+          element.setAttribute('title','单击选中，拖动框选或Ctrl＋单击多选，右键应用到相同组合；空格选中本页首框，Tab下一个，Shift＋Tab上一个；双击或Enter调整字号和行间距');
           element.setAttribute('aria-label','文字区域，空格选中本页首框，Tab下一个，Shift加Tab上一个；方向键移动，Ctrl加方向键调整宽高，Enter调整字号和行间距');
         }
       }else if(element.dataset.regionEditable){
@@ -318,7 +318,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const left=Math.min(...sources.map(item=>item.transform[4])),right=Math.max(...sources.map(item=>item.transform[4]+Math.abs(item.width||0)));
         const cell=page.rotate%360===0?app.getReplacementCell?.(pageNum,left-page.view[0],right-page.view[0],first.transform[5]-page.view[1]):null;
         const role={kind:record?'merged':annotation?'annotation':'text',size,angle:Math.atan2(first.transform[1],first.transform[0]),
-          lines:record?.originalLines?.length||1,cell:cell?{left:cell.left,right:cell.right,top:cell.top,bottom:cell.bottom}:null};
+          width:right-left,lines:record?.originalLines?.length||1,cell:cell?{left:cell.left,right:cell.right,top:cell.top,bottom:cell.bottom}:null};
         return [{...row,key:textKey(row.text),anchor,role}];
       });
     };
@@ -345,14 +345,17 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         // 先完成防抖中的移动/拉伸，再读取当前状态；撤销后的状态也走同一路径。
         await app.regionResize?.whenKeyboardSettled?.();
         await whenGeometrySettled(true);valid();
-        if(!canEdit())throw new Error('请在可编辑模式下使用应用到所有相同内容。');
+        if(!canEdit())throw new Error('请在可编辑模式下使用批量应用。');
         const ids=group?requested.ids:[id];
-        if(group&&ids.length<2)throw new Error('请先按住 Ctrl 单击，选中同页的多个区域。');
+        if(group&&ids.length<2)throw new Error('请先拖动框选或按住 Ctrl 单击，选中同页的多个区域。');
         const sourceRows=await app.buildJsonSegmentsForPage(pageNum,{replacementState:true});valid();
         const replacedSources=new Set(sourceRows.filter(row=>row.replaced).map(row=>row.id));
         const changedSourceCount=ids.filter(id=>replacedSources.has(id)).length;
-        if(!changedSourceCount)throw new Error('所选区域未实际替换文字，不参与批量应用。');
-        skippedSelected=group?0:ids.length-changedSourceCount;
+        const originalRows=await groupRows(pageNum,sourceRows);valid();
+        const context=group?[]:PDFRegionGroup.context(id,originalRows);
+        const contextual=!group&&context.some(row=>row.replaced);
+        if(!changedSourceCount&&!contextual)throw new Error('所选区域及其相邻组合未实际替换文字，不参与批量应用。');
+        skippedSelected=0;
         for(const sourceId of ids){
           const element=sourceId===id&&requested.element?.isConnected?requested.element:[...app.viewerDiv.querySelectorAll(selector)].find(element=>regionId(element)===sourceId);
           const current=element?await resolve(element):await resolveRow({id:sourceId,page:pageNum},{doc});valid();
@@ -364,12 +367,12 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         progress(group?'正在查找整份 PDF 中的相同组合…':'正在查找整份 PDF 中的相同内容…');await app.yieldPdfUi();
         const key=textKey(sourceRows.find(row=>row.id===source.id)?.text??source.text);
         if(!key)throw new Error('空白内容不能进行批量应用。');
-        const templates=group?(await groupRows(pageNum,sourceRows)).filter(row=>sources.has(row.id)):[];valid();
+        const templates=group?originalRows.filter(row=>sources.has(row.id)):contextual?context:[];valid();
         if(group&&templates.length!==sources.size)throw new Error('部分所选区域缺少独立内容或原始位置，无法匹配组合。');
         const matches=[];
         for(let number=1;number<=doc.numPages;number++){
           const rows=number===pageNum?sourceRows:await app.buildJsonSegmentsForPage(number,{replacementState:true});valid();
-          if(group){
+          if(group||contextual){
             const candidates=await groupRows(number,rows);valid();
             const groups=PDFRegionGroup.match(templates,candidates);
             const byId=new Map(rows.map(row=>[row.id,row]));
@@ -377,9 +380,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
               // 以整个组合判断是否替换过文字；活动组合内所选成员一同跟随，整组原文不受影响。
               if(!pairs.some(pair=>byId.get(pair.targetId)?.replaced))continue;
               combinationCount++;
-              for(const pair of pairs)matches.push({row:byId.get(pair.targetId),source:sources.get(pair.sourceId)});
+              for(const pair of pairs)if(sources.has(pair.sourceId))matches.push({row:byId.get(pair.targetId),source:sources.get(pair.sourceId)});
             }
-          }else matches.push(...rows.filter(row=>row.replaced&&textKey(row.text)===key).map(row=>({row,source})));
+          }
+          // 已改字单选仍兼容原有同文匹配；上下文定位到的目标优先，避免重复提交。
+          if(!group&&changedSourceCount){
+            const matched=new Set(matches.map(match=>match.row.id));
+            matches.push(...rows.filter(row=>row.replaced&&textKey(row.text)===key&&!matched.has(row.id)).map(row=>({row,source})));
+          }
           if(number%8===0){progress(`正在查找：${number} / ${doc.numPages} 页…`);await app.yieldPdfUi();valid();}
         }
         if(!matches.length)throw new Error(group?'没有找到布局结构及相对位置明确对应的组合。':'没有找到内容相同的文字区域。');
@@ -392,7 +400,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           updates.push({id:row.id,value,pageNum:row.page});
         }
         // 先收集并校验全部目标，再一次性提交；历史中只产生一步。
-        finishHistory=app.sessionApi?.begin(group?'将所选区域应用到相同组合':'应用到所有相同内容区域样式和尺寸位置');
+        finishHistory=app.sessionApi?.begin('将所选区域应用到相同组合');
         for(const {id,value,pageNum}of updates){set(id,value);changedPages.add(pageNum);}
         let painted=0;
         for(const pageNum of changedPages){
@@ -403,7 +411,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           valid();await app.yieldPdfUi();valid();
         }
         committed=true;
-        const summary=group?`已应用到 ${combinationCount} 个含替换文字的组合，共 ${updates.length} 个所选成员，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`:`已应用到 ${updates.length} 个内容相同的已替换区域，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`;
+        const summary=group||contextual?`已应用到 ${combinationCount} 个含替换文字的组合，共 ${updates.length} 个所选成员，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`:`已应用到 ${updates.length} 个内容相同的已替换区域，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`;
         app.setStatus(summary+(skippedSelected?` 已跳过 ${skippedSelected} 个未替换的选中区域。`:''));
       }catch(err){
         if(doc===app.pdfDoc&&sequence===generation){
@@ -509,30 +517,90 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(current.doc===app.pdfDoc)app.setStatus(label==='移动区域'?'已移动区域。':'已调整区域大小。');
     };
     const transform=(current,frame,moving=false)=>transformMany(current,[{frame,moving}]);
+    // 框选只改变选择集合，不改排版、不新增撤销步骤；所有命中坐标均为同页 CSS 像素。
+    const marqueeBox=document.createElement('div');
+    marqueeBox.className='pdf-region-marquee';marqueeBox.hidden=true;marqueeBox.setAttribute('aria-hidden','true');document.body.append(marqueeBox);
+    let marquee=null,marqueeFrame=null,marqueeSuppressUntil=0;
+    const clearMarquee=(restore=false)=>{
+      const state=marquee;marquee=null;
+      if(marqueeFrame!==null){cancelAnimationFrame(marqueeFrame);marqueeFrame=null;}
+      marqueeBox.hidden=true;
+      if(!state)return;
+      app.viewerContainer.classList.remove('region-marquee-active');
+      if(app.viewerContainer.hasPointerCapture?.(state.pointer))app.viewerContainer.releasePointerCapture(state.pointer);
+      if(restore&&state.active&&state.doc===app.pdfDoc){
+        selectedIds.clear();for(const id of state.previous)selectedIds.add(id);selectedId=state.previousId;decorateAll();
+      }
+    };
+    const drawMarquee=()=>{
+      const state=marquee;
+      if(!state?.active)return;
+      if(!canEdit()||state.doc!==app.pdfDoc||!state.page.isConnected){clearMarquee(true);return;}
+      const bounds=state.bounds,x=Math.max(bounds.left,Math.min(state.x,bounds.right)),y=Math.max(bounds.top,Math.min(state.y,bounds.bottom));
+      const left=Math.min(state.startX,x),top=Math.min(state.startY,y),right=Math.max(state.startX,x),bottom=Math.max(state.startY,y);
+      Object.assign(marqueeBox.style,{left:left+'px',top:top+'px',width:right-left+'px',height:bottom-top+'px'});
+      marqueeBox.hidden=false;
+      // 以区域中心命中，避免擦到相邻大框的边线便误选。
+      const hits=state.candidates.filter(({rect})=>rect.left+rect.width/2>=left&&rect.left+rect.width/2<=right&&rect.top+rect.height/2>=top&&rect.top+rect.height/2<=bottom);
+      selectedIds.clear();for(const {id}of hits)selectedIds.add(id);selectedId=hits.at(-1)?.id||null;decorateAll(state.page);
+    };
+    document.addEventListener('pointerdown',event=>{
+      if(event.button!==0||event.isPrimary===false||event.pointerType==='touch'||event.ctrlKey||event.metaKey||event.altKey||!canEdit()||busy||batchPending||dialog.open||app.mergeMode||app.unmergeMode||app.smartMerge.running||app.regionResize?.dragging||app.regionResize?.keyboardPending)return;
+      if(event.target.closest?.('.region-resize-handle,button,input,textarea,select,[contenteditable]:not([contenteditable="false"])'))return;
+      const page=event.target.closest?.('.page');if(!page||!app.viewerDiv.contains(page))return;
+      const bounds=page.getBoundingClientRect();
+      marquee={pointer:event.pointerId,doc:app.pdfDoc,page,bounds,startX:event.clientX,startY:event.clientY,x:event.clientX,y:event.clientY,active:false,
+        previous:[...selectedIds],previousId:selectedId,candidates:pageRegions(page).map(element=>({id:regionId(element),rect:element.getBoundingClientRect()}))};
+      // 编辑状态用拖动框选；只读预览仍保留原生文本选择。
+      event.preventDefault();
+    },true);
+    document.addEventListener('pointermove',event=>{
+      const state=marquee;if(!state||event.pointerId!==state.pointer)return;
+      state.x=event.clientX;state.y=event.clientY;
+      if(!state.active){
+        if(Math.hypot(state.x-state.startX,state.y-state.startY)<5)return;
+        state.active=true;hideMenu();app.regionResize?.reset();window.getSelection()?.removeAllRanges();
+        app.viewerContainer.classList.add('region-marquee-active');app.viewerContainer.setPointerCapture?.(state.pointer);
+      }
+      event.preventDefault();event.stopImmediatePropagation();
+      if(marqueeFrame===null)marqueeFrame=requestAnimationFrame(()=>{marqueeFrame=null;drawMarquee();});
+    },true);
+    document.addEventListener('pointerup',event=>{
+      const state=marquee;if(!state||event.pointerId!==state.pointer)return;
+      if(!state.active){clearMarquee();return;}
+      state.x=event.clientX;state.y=event.clientY;drawMarquee();
+      clearMarquee();marqueeSuppressUntil=Date.now()+300;event.preventDefault();event.stopImmediatePropagation();
+      app.regionResize?.selectionChanged?.();app.viewerContainer.focus({preventScroll:true});
+      app.setStatus(selectedIds.size?`已框选 ${selectedIds.size} 个区域，右键可应用到相同组合。`:'未框选到文字区域，请重新框选。');
+    },true);
+    document.addEventListener('pointercancel',event=>{if(event.pointerId===marquee?.pointer)clearMarquee(true);},true);
+    app.viewerContainer.addEventListener('lostpointercapture',()=>clearMarquee(true));
+    window.addEventListener('blur',()=>clearMarquee(true));
+    window.addEventListener('scroll',()=>clearMarquee(true),true);window.addEventListener('resize',()=>clearMarquee(true));
     form.addEventListener('submit', event => { event.preventDefault(); return apply(false); });
     document.addEventListener('contextmenu',event=>{
       hideMenu();
-      if(busy||batchPending||dialog.open||app.regionResize?.dragging)return;
-      const element=locate(event);if(!element)return;
+      if(!canEdit()||busy||batchPending||dialog.open||marquee?.active||app.regionResize?.dragging)return;
+      const page=event.target.closest?.('.page');
+      const element=locate(event)||page&&app.viewerDiv.contains(page)&&[...page.querySelectorAll(selector)].find(element=>regionId(element)===selectedId&&editable(element));if(!element)return;
       event.preventDefault();event.stopImmediatePropagation();
       if(!app.regionResize?.keyboardPending)select(element);
-      contextTarget={element,id:regionId(element),ids:[...selectedIds],pageNum:Number(element.closest('.page')?.dataset.pageNumber),doc:app.pdfDoc};
-      menu.querySelector('[data-apply-group]').hidden=selectedIds.size<2||!selectedIds.has(regionId(element));
+      contextTarget={element,id:regionId(element),ids:selectedIds.has(regionId(element))?[...selectedIds]:[regionId(element)],pageNum:Number(element.closest('.page')?.dataset.pageNumber),doc:app.pdfDoc};
       menu.hidden=false;
       const rect=menu.getBoundingClientRect();
       Object.assign(menu.style,{left:Math.max(4,Math.min(event.clientX,window.innerWidth-rect.width-4))+'px',top:Math.max(4,Math.min(event.clientY,window.innerHeight-rect.height-4))+'px'});
       menu.querySelector('button').focus({preventScroll:true});
     },true);
-    menu.querySelector('[data-apply-single]').addEventListener('click',()=>void applyMatching(contextTarget));
-    menu.querySelector('[data-apply-group]').addEventListener('click',()=>void applyMatching(contextTarget,true));
+    menu.querySelector('[data-apply-group]').addEventListener('click',()=>void applyMatching(contextTarget,(contextTarget?.ids.length||0)>1));
     document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target))hideMenu();},true);
     window.addEventListener('scroll',hideMenu,true);window.addEventListener('resize',hideMenu);
-    new MutationObserver(()=>{if(!canEdit())hideMenu();}).observe(app.viewerContainer,{attributes:true,attributeFilter:['class']});
+    new MutationObserver(()=>{if(!canEdit()){clearMarquee(true);hideMenu();}}).observe(app.viewerContainer,{attributes:true,attributeFilter:['class']});
     dialog.querySelector('[data-reset]').addEventListener('click', () => apply(true));
     dialog.querySelector('[data-cancel]').addEventListener('click', close);
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
     document.addEventListener('click', event => {
       if(app.regionResize?.suppressClick){event.preventDefault();event.stopImmediatePropagation();return;}
+      if(Date.now()<marqueeSuppressUntil&&app.viewerContainer.contains(event.target)){marqueeSuppressUntil=0;event.preventDefault();event.stopImmediatePropagation();return;}
       const element=locate(event);
       if(!element){
         if(canEdit()&&!app.mergeMode&&!app.unmergeMode&&!app.smartMerge.running&&!app.jsonFileInput.dataset.importing&&app.viewerDiv.contains(event.target)){
@@ -546,13 +614,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     },true);
     document.addEventListener('dblclick',event=>{
       if(app.regionResize?.suppressClick){event.preventDefault();event.stopImmediatePropagation();return;}
+      if(Date.now()<marqueeSuppressUntil&&app.viewerContainer.contains(event.target)){marqueeSuppressUntil=0;event.preventDefault();event.stopImmediatePropagation();return;}
       const element=locate(event);
       if(!element)return;
       event.preventDefault();event.stopImmediatePropagation();
       select(element);
       open(element).catch(err=>app.setStatus(`无法打开区域设置：${err.message}`));
     },true);
-    const canNavigate=()=>canEdit()&&!!app.pdfDoc&&(!busy||app.regionResize?.keyboardPending)&&!dialog.open&&!app.mergeMode&&!app.unmergeMode&&!app.smartMerge.running&&!app.regionResize?.dragging;
+    const canNavigate=()=>canEdit()&&!!app.pdfDoc&&(!busy||app.regionResize?.keyboardPending)&&!dialog.open&&!app.mergeMode&&!app.unmergeMode&&!app.smartMerge.running&&!app.regionResize?.dragging&&!marquee?.active;
     const pageRegions=page=>{
       app.boundaries?.refresh();decorateAll(page);
       const seen=new Set();
@@ -603,12 +672,16 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }
     };
     document.addEventListener('keydown',event=>{
+      if(marquee?.active){
+        if(event.key==='Escape'){clearMarquee();select(null);marqueeSuppressUntil=Date.now()+300;}
+        event.preventDefault();event.stopImmediatePropagation();return;
+      }
       if(batchPending){event.preventDefault();event.stopImmediatePropagation();return;}
       if(!menu.hidden&&event.key==='Escape'){hideMenu();event.preventDefault();event.stopImmediatePropagation();return;}
       if(!menu.hidden&&/^Arrow/.test(event.key)){event.preventDefault();event.stopImmediatePropagation();return;}
       if(!menu.hidden&&event.key==='Tab')hideMenu();
       if(event.key==='Escape'){
-        navigationEpoch++;navigationQueue.length=0;
+        clearMarquee();navigationEpoch++;navigationQueue.length=0;
         select(null);app.regionResize?.reset();
         return;
       }
@@ -624,7 +697,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       event.preventDefault();event.stopImmediatePropagation();
       select(element);open(element).catch(err=>app.setStatus(`无法打开区域设置：${err.message}`));
     },true);
-    return Object.freeze({ get canEdit(){return canEdit();}, select, get selectedIds(){return [...selectedIds];}, get selected(){return [...app.viewerDiv.querySelectorAll(selector)].find(element=>regionId(element)===selectedId&&editable(element))||null;}, has, pages, measure, layout, set, resolve, transformMany, geometrySnapshot, restoreGeometry, restoreGeometries, whenGeometrySettled, suspend:()=>{hideMenu();navigationEpoch++;navigationQueue.length=0;if(!busy){generation++;close();}}, snapshot:()=>({overrides:[...overrides],edited:[...edited]}), restore:saved=>{overrides.clear();edited.clear();for(const [id,value] of saved.overrides)set(id,value);for(const id of saved.edited)edited.add(id);decorateAll();}, resize:(current,frame)=>transform(current,frame), move:(current,frame)=>transform(current,frame,true), find:locate, get editing(){return busy||dialog.open;}, remove:id=>{edited.delete(id);const removed=overrides.delete(id);decorateAll();return removed;}, refresh:decorateAll, get:id=>overrides.get(id), get size(){return overrides.size;},
-      reset() { hideMenu();batchPending=false;batchLoading.hidden=true;navigationEpoch++;navigationQueue.length=0;dirtyPages.clear();resetGeometryPaint();decorateWholeDocument=false;generation++;selectedId=null;selectedIds.clear();overrides.clear();edited.clear();if(timer!==null){clearTimeout(timer);timer=null;}decorateAll();busy=false;target=null;opener=null;error.textContent='';form.querySelectorAll('button,input').forEach(element=>element.disabled=false);if(dialog.open)dialog.close(); }
+    return Object.freeze({ get canEdit(){return canEdit();}, select, get selectedIds(){return [...selectedIds];}, get selected(){return [...app.viewerDiv.querySelectorAll(selector)].find(element=>regionId(element)===selectedId&&editable(element))||null;}, has, pages, measure, layout, set, resolve, transformMany, geometrySnapshot, restoreGeometry, restoreGeometries, whenGeometrySettled, suspend:()=>{clearMarquee();hideMenu();navigationEpoch++;navigationQueue.length=0;if(!busy){generation++;close();}}, snapshot:()=>({overrides:[...overrides],edited:[...edited]}), restore:saved=>{overrides.clear();edited.clear();for(const [id,value] of saved.overrides)set(id,value);for(const id of saved.edited)edited.add(id);decorateAll();}, resize:(current,frame)=>transform(current,frame), move:(current,frame)=>transform(current,frame,true), find:locate, get editing(){return busy||dialog.open||!!marquee?.active;}, remove:id=>{edited.delete(id);const removed=overrides.delete(id);decorateAll();return removed;}, refresh:decorateAll, get:id=>overrides.get(id), get size(){return overrides.size;},
+      reset() { clearMarquee();hideMenu();batchPending=false;batchLoading.hidden=true;navigationEpoch++;navigationQueue.length=0;dirtyPages.clear();resetGeometryPaint();decorateWholeDocument=false;generation++;selectedId=null;selectedIds.clear();overrides.clear();edited.clear();if(timer!==null){clearTimeout(timer);timer=null;}decorateAll();busy=false;target=null;opener=null;error.textContent='';form.querySelectorAll('button,input').forEach(element=>element.disabled=false);if(dialog.open)dialog.close(); }
     });
   }});

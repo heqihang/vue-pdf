@@ -85,3 +85,12 @@ test('无表格的三块区域可按原始排版和几何结构匹配',()=>{
  assert.equal(PDFRegionGroup.match(a,b).length,1)
  assert.equal(PDFRegionGroup.match(a.slice(0,2),b.slice(0,2)).length,0)
 })
+
+test('单选通过原始同排相邻区域定位，不依赖当前移动后的坐标，并隔离其他单元格和行',()=>{
+ const roles=(id,text,x,y,cell=cellA)=>({...structured(id,text,x,y,cell),role:{...structured(id,text,x,y,cell).role,width:30}})
+ const line=[roles('a','A',10,10),roles('b','B',45,10),roles('c','C',80,10),roles('d','Suffix',115,10)]
+ const noise=[roles('other-cell','Other',150,10,cellB),roles('next-row','Other',115,40)]
+ assert.deepEqual(PDFRegionGroup.context('d',[...line,...noise]).map(row=>row.id),['a','b','c','d'])
+ assert.deepEqual(PDFRegionGroup.context('missing',line),[])
+ assert.deepEqual(PDFRegionGroup.context('a',[line[0]]),[])
+})

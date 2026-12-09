@@ -17,7 +17,7 @@ async function fixture(failPreview = false, moved = true, pending = false,unchan
   const app = {
     scope:{window:browser,document,setTimeout,clearTimeout,MutationObserver:browser.MutationObserver},
     viewerDiv,viewerContainer:document.getElementById('container'),jsonFileInput:document.createElement('input'),
-    pdfDoc:{numPages:2},mergeApi:{unmergeLocked:true},mergeRecords:[],smartMerge:{running:false},regionResize:{selectionChanged(){},reset(){}},
+    pdfDoc:{numPages:2,getPage:async()=>({view:[0,0,600,800],rotate:0})},getPageTextContent:async()=>({items:[{str:"Original",transform:[10,0,0,10,10,780],width:100,height:10}]}),mergeApi:{unmergeLocked:true},mergeRecords:[],smartMerge:{running:false},regionResize:{selectionChanged(){},reset(){}},
     importedTexts:new Map([['p1-1','Same complete content']]),overflowApi:{getLayout:()=>null,scan(){}},
     pdfViewer:{getPageView:index=>index===0?view:{viewport:{scale:2}}},getPageScale:()=>2,
     getPlainReplacementLayouts:async p=>layouts[p-1],buildJsonSegmentsForPage:async p=>rows[p-1].map(row=>({...row,replaced:row.id==='p1-1'?!unchangedSource:row.id==='p2-1'?!unchangedTarget:false})),
@@ -39,6 +39,7 @@ async function fixture(failPreview = false, moved = true, pending = false,unchan
   const invoke=async()=>{
     source.dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
     const menu=document.querySelector('.pdf-region-context-menu');assert.equal(menu.hidden,false)
+    assert.equal(menu.querySelectorAll('button').length,1);assert.equal(menu.querySelector('button').textContent,'将所选区域应用到相同组合')
     menu.querySelector('button').click()
     await until(()=>document.querySelector('[data-region-batch-loading]').hidden)
   }
