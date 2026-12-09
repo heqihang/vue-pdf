@@ -679,6 +679,15 @@
         .pdf-region-dialog .region-error { color:#b42318; min-height:1.5em; font-size:13px; }
         .pdf-region-dialog button:disabled { opacity:.6; cursor:wait; }
         .pdf-font-dialog.pdf-region-dialog .font-actions { flex-wrap:wrap; gap:8px; }
+        .pdf-batch-review { position:fixed; inset:0; width:100vw; height:100dvh; max-width:none; max-height:none; margin:0; padding:0; border:0; background:transparent; pointer-events:none; }
+        .pdf-batch-review::backdrop { background:transparent; }
+        .batch-review-panel { position:absolute; right:16px; top:76px; width:min(410px,calc(100vw - 32px)); max-height:calc(100dvh - 96px); box-sizing:border-box; display:flex; flex-direction:column; gap:10px; padding:18px; border:1px solid #dbe1e9; border-radius:12px; background:#fff; color:#182235; box-shadow:0 8px 32px #14243b35; font:14px/1.5 sans-serif; pointer-events:auto; z-index:2; }
+        .batch-review-panel header,.batch-review-panel footer { display:flex; justify-content:space-between; gap:12px; align-items:center; }
+        .batch-review-panel h2 { margin:0; font-size:18px; }.batch-review-panel p { margin:0; }.batch-review-note { color:#596578; font-size:12px; }
+        .batch-review-list { overflow:auto; min-height:40px; padding:2px; }.batch-review-list details { border:1px solid #e0e6ee; border-radius:6px; padding:10px; margin-bottom:8px; }.batch-review-list summary { cursor:pointer; font-weight:600; }.batch-review-list p { margin:8px 0; overflow-wrap:anywhere; }.batch-review-list ul { padding-left:18px; color:#725419; font-size:12px; }
+        .batch-review-panel button { padding:7px 12px; border:1px solid #ced7e3; border-radius:6px; background:#f4f7fb; color:#182235; cursor:pointer; }.batch-review-panel [data-confirm] { background:#2878ed; color:white; border-color:#2878ed; }.batch-review-panel button:disabled { opacity:.45; cursor:default; }
+        .batch-review-highlights { pointer-events:none; }.batch-review-highlight { position:fixed; box-sizing:border-box; outline:2px solid #c16800; outline-offset:2px; background:rgb(255 187 0 / 15%); pointer-events:none; z-index:1; }
+        @media print { .pdf-batch-review { display:none !important; } }
         .pdf-region-marquee { position:fixed; z-index:10990; pointer-events:none; box-sizing:border-box; border:1px solid #2878ed; background:rgb(40 120 237 / 10%); }
         .pdf-region-marquee[hidden] { display:none; }
         .region-marquee-active,.region-marquee-active * { user-select:none !important; cursor:crosshair !important; }

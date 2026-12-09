@@ -46,7 +46,11 @@ export const PDFRegionGroup=Object.freeze({
     const result=line.slice(start,end+1);
     return result.length>1?result:[];
   },
-  match(templates,rows,tolerance=4){
+  analyze(templates,rows,tolerance=4){
+    const reasons=new Map(),groups=PDFRegionGroup.match(templates,rows,tolerance,reasons);
+    return {groups,reasons:Object.fromEntries(reasons)};
+  },
+  match(templates,rows,tolerance=4,reasons=null){
     if(templates.length<2||templates.some(row=>!validRow(row)))return [];
     templates=templates.map(row=>({...row,key:contentKey(row.key)}));
     rows=rows.filter(validRow).map(row=>({...row,key:contentKey(row.key)}));
@@ -65,6 +69,8 @@ export const PDFRegionGroup=Object.freeze({
     const origin=[...templates].sort((a,b)=>(byKey.get(a.key)?.length||Infinity)-(byKey.get(b.key)?.length||Infinity))[0];
     const proposals=new Map();
     for(const anchor of rows){
+      // 诊断只统计与源锚点同文的候选位置，不能将全页无关文字计为漏配。
+      const reject=code=>{if(reasons&&anchor.key===origin.key)reasons.set(code,(reasons.get(code)||0)+1);};
       if(anchor.key!==origin.key&&!basicRole(origin,anchor))continue;
       const choices=templates.map(template=>{
         const x=anchor.anchor.x+template.anchor.x-origin.anchor.x,y=anchor.anchor.y+template.anchor.y-origin.anchor.y;
@@ -73,19 +79,21 @@ export const PDFRegionGroup=Object.freeze({
           .filter(item=>item.distance<=tolerance&&(item.exact||basicRole(template,item.row)))
           .sort((a,b)=>a.distance-b.distance||Number(b.exact)-Number(a.exact))};
       });
-      if(choices.some(choice=>!choice.options.length))continue;
+      if(choices.some(choice=>!choice.options.length)){reject('missing');continue;}
       choices.sort((a,b)=>a.options.length-b.options.length);
-      const used=new Set(),pairs=[];
+      const used=new Set(),pairs=[];let ambiguous=false;
       for(const {template,options}of choices){
         const candidates=options.filter(({row})=>!used.has(row.id)),first=candidates[0],second=candidates[1];
-        if(!first||second&&Math.abs(second.distance-first.distance)<.25&&first.exact===second.exact)break;
+        if(!first)break;
+        if(second&&Math.abs(second.distance-first.distance)<.25&&first.exact===second.exact){ambiguous=true;break;}
         used.add(first.row.id);pairs.push({template,...first});
       }
-      if(pairs.length!==templates.length||!cellTopology(pairs))continue;
+      if(pairs.length!==templates.length){reject(ambiguous?'ambiguous':'missing');continue;}
+      if(!cellTopology(pairs)){reject('structure');continue;}
       const exactCount=pairs.filter(pair=>pair.exact).length,anchors=new Set(pairs.filter(pair=>pair.exact).map(pair=>pair.template.key));
       const fullStructure=pairs.every(pair=>structuralRole(pair.template,pair.row))
         &&(templates.length>=3||templates.every(row=>row.role?.cell));
-      if(exactCount!==templates.length&&anchors.size<2&&!fullStructure)continue;
+      if(exactCount!==templates.length&&anchors.size<2&&!fullStructure){reject('structure');continue;}
       const proposal={pairs,exactCount,distance:pairs.reduce((sum,pair)=>sum+pair.distance,0)},key=[...used].sort().join('|'),old=proposals.get(key);
       if(!old||proposal.exactCount>old.exactCount||proposal.exactCount===old.exactCount&&proposal.distance<old.distance)proposals.set(key,proposal);
     }

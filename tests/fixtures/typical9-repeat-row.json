@@ -1,0 +1,259 @@
+{
+  "source": "典型9.pdf，第2、3页重复表头的原始文字及几何坐标；固定回归样本，不由待测算法生成期望值。",
+  "sourceIds": [
+    "p2-41",
+    "p2-42",
+    "p2-43",
+    "p2-44"
+  ],
+  "expectedTargetIds": [
+    [
+      "p2-41",
+      "p2-42",
+      "p2-43",
+      "p2-44"
+    ],
+    [
+      "p3-19",
+      "p3-20",
+      "p3-21",
+      "p3-22"
+    ],
+    [
+      "p3-33",
+      "p3-34",
+      "p3-35",
+      "p3-36"
+    ]
+  ],
+  "rows": [
+    {
+      "id": "p2-41",
+      "page": 2,
+      "text": "单次给药_",
+      "key": "单次给药_",
+      "replaced": false,
+      "anchor": {
+        "x": 38.5,
+        "y": 735.3199999999999
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 54,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p2-42",
+      "page": 2,
+      "text": "DLT",
+      "key": "DLT",
+      "replaced": false,
+      "anchor": {
+        "x": 92.5,
+        "y": 735.3199999999999
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 18,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p2-43",
+      "page": 2,
+      "text": "观察期（",
+      "key": "观察期（",
+      "replaced": false,
+      "anchor": {
+        "x": 110.5,
+        "y": 735.3199999999999
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 48,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p2-44",
+      "page": 2,
+      "text": "D1）_V1",
+      "key": "D1）_V1",
+      "replaced": false,
+      "anchor": {
+        "x": 158.5,
+        "y": 735.3199999999999
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 42,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p3-19",
+      "page": 3,
+      "text": "单次给药_",
+      "key": "单次给药_",
+      "replaced": false,
+      "anchor": {
+        "x": 38.5,
+        "y": 216.90999999999997
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 54,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p3-20",
+      "page": 3,
+      "text": "DLT",
+      "key": "DLT",
+      "replaced": false,
+      "anchor": {
+        "x": 92.5,
+        "y": 216.90999999999997
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 18,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p3-21",
+      "page": 3,
+      "text": "观察期（",
+      "key": "观察期（",
+      "replaced": false,
+      "anchor": {
+        "x": 110.5,
+        "y": 216.90999999999997
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 48,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p3-22",
+      "page": 3,
+      "text": "D8）_V2",
+      "key": "D8）_V2",
+      "replaced": false,
+      "anchor": {
+        "x": 158.5,
+        "y": 216.90999999999997
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 42,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p3-33",
+      "page": 3,
+      "text": "单次给药_",
+      "key": "单次给药_",
+      "replaced": false,
+      "anchor": {
+        "x": 38.5,
+        "y": 456.12
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 54,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p3-34",
+      "page": 3,
+      "text": "DLT",
+      "key": "DLT",
+      "replaced": false,
+      "anchor": {
+        "x": 92.5,
+        "y": 456.12
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 18,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p3-35",
+      "page": 3,
+      "text": "观察期（",
+      "key": "观察期（",
+      "replaced": false,
+      "anchor": {
+        "x": 110.5,
+        "y": 456.12
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 48,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    },
+    {
+      "id": "p3-36",
+      "page": 3,
+      "text": "D15）_V3",
+      "key": "D15）_V3",
+      "replaced": false,
+      "anchor": {
+        "x": 158.5,
+        "y": 456.12
+      },
+      "role": {
+        "kind": "text",
+        "size": 12,
+        "width": 48,
+        "angle": 0,
+        "lines": 1,
+        "cell": null
+      }
+    }
+  ]
+}

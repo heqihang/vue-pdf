@@ -28,7 +28,11 @@ test('含替换文字的组合内未改字成员也跟随；整组未替换仍�
   spans[1].dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
   const menu=document.querySelector('.pdf-region-context-menu');assert.equal(menu.querySelectorAll('button').length,1);assert.equal(menu.querySelector('button').textContent,'将所选区域应用到相同组合')
   document.querySelector('[data-apply-group]').click()
-  for(let i=0;i<200&&!document.querySelector('[data-region-batch-loading]').hidden;i++)await new Promise(r=>setTimeout(r,5))
+  for(let i=0;i<200;i++){
+   const review=document.querySelector('.pdf-batch-review');if(review.open){review.querySelector('[data-confirm]').click();await new Promise(r=>setTimeout(r,5));continue}
+   if(document.querySelector('[data-region-batch-loading]').hidden&&!review.open)break
+   await new Promise(r=>setTimeout(r,5))
+  }
   const after=new Map(app.regionEditor.snapshot().overrides)
   assert.equal(after.size,8);assert.equal(history.length,1)
   for(let i=0;i<4;i++){
@@ -45,7 +49,11 @@ test('含替换文字的组合内未改字成员也跟随；整组未替换仍�
   const apply=async span=>{
    span.dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
    document.querySelector('[data-apply-group]').click()
-   for(let i=0;i<200&&!document.querySelector('[data-region-batch-loading]').hidden;i++)await new Promise(r=>setTimeout(r,5))
+   for(let i=0;i<200;i++){
+   const review=document.querySelector('.pdf-batch-review');if(review.open){review.querySelector('[data-confirm]').click();await new Promise(r=>setTimeout(r,5));continue}
+   if(document.querySelector('[data-region-batch-loading]').hidden&&!review.open)break
+   await new Promise(r=>setTimeout(r,5))
+  }
   }
   await apply(spans[0]);assert.equal(history.length,2)
   document.dispatchEvent(new browser.KeyboardEvent('keydown',{key:'Escape',bubbles:true}))

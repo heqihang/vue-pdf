@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Window } from 'happy-dom'
 import { PDFRegionEditor } from '../src/modules/pdf/pdf-region-editor.js'
 
-async function fixture(failPreview = false, moved = true, pending = false,unchangedTarget=false,unchangedSource=false) {
+async function fixture(failPreview = false, moved = true, pending = false,unchangedTarget=false,unchangedSource=false,approve=true) {
   const browser = new Window(), document = browser.document
   globalThis.getComputedStyle = browser.getComputedStyle.bind(browser)
   document.body.innerHTML = '<div id="container" class="show-span-boundaries"><div id="viewer"><div class="page" data-page-number="1"><span data-id="p1-1" data-span-boundary="1" style="font-size:20px">Full…</span></div></div></div>'
@@ -37,11 +37,16 @@ async function fixture(failPreview = false, moved = true, pending = false,unchan
     pendingPaint=app.regionEditor.resize(current,value.frame)
   }
   const invoke=async()=>{
+    const previewBefore=structuredClone(app.regionEditor.snapshot())
     source.dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
     const menu=document.querySelector('.pdf-region-context-menu');assert.equal(menu.hidden,false)
     assert.equal(menu.querySelectorAll('button').length,1);assert.equal(menu.querySelector('button').textContent,'将所选区域应用到相同组合')
     menu.querySelector('button').click()
-    await until(()=>document.querySelector('[data-region-batch-loading]').hidden)
+    await until(()=>{
+      const review=document.querySelector('.pdf-batch-review');
+      if(review.open){assert.deepEqual(app.regionEditor.snapshot(),previewBefore,'preview must not modify targets');review.querySelector(approve&&!review.querySelector('[data-confirm]').disabled?'[data-confirm]':'[data-cancel]').click();return false}
+      return document.querySelector('[data-region-batch-loading]').hidden
+    })
   }
   await invoke()
   await pendingPaint
@@ -103,5 +108,12 @@ test('单区域应用跳过未替换的相同文字，字号或位置编辑也�
 test('未替换的源区域不启动批量应用，不产生历史记录',async()=>{
  const f=await fixture(false,true,false,false,true)
  try{assert.deepEqual(f.app.regionEditor.snapshot().overrides.map(row=>row[0]),['p1-1']);assert.equal(f.history.length,0);assert.match(f.status,/未实际替换文字/)}
+ finally{await f.browser.happyDOM.close()}
+})
+
+
+test('取消批量预览不修改任何目标、不产生历史，显示匹配页面和数量',async()=>{
+ const f=await fixture(false,true,false,false,false,false)
+ try{assert.equal(f.history.length,0);assert.equal(f.app.regionEditor.snapshot().overrides.length,1);assert.match(f.status,/已取消批量应用/)}
  finally{await f.browser.happyDOM.close()}
 })
