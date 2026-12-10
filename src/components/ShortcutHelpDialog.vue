@@ -32,17 +32,17 @@ watch(() => props.open, async open => {
             <h3 id="shortcutEditTitle">选框与区域编辑</h3>
             <p id="shortcutHelpNote">成功导入 JSON 后，在显示边界的编辑状态下生效。先点击 PDF 编辑区；输入框、工具栏和弹窗内保留正常键盘操作。</p>
             <table><thead><tr><th scope="col">快捷键</th><th scope="col">功能</th></tr></thead><tbody>
-                <tr><td>鼠标左键拖动</td><td>框选同页多个区域，松开后右键应用到相同组合；Esc取消框选</td></tr>
+                <tr><td>鼠标左键拖动</td><td>框选同页多个区域；拖动任一已选区域的移动图标可整体移动，右键可批量应用；Esc取消框选或未提交的拖动</td></tr>
                 <tr><td><kbd>Ctrl</kbd> + 单击</td><td>多选或取消选中同页区域；右键可应用到相同组合</td></tr>
                 <tr><td><kbd>空格</kbd></td><td>选中当前页第一个框</td></tr>
                 <tr><td><kbd>Tab</kbd></td><td>选中下一个框，可跨页</td></tr>
                 <tr><td><kbd>Shift</kbd> + <kbd>Tab</kbd></td><td>选中上一个框，可跨页</td></tr>
                 <tr><td><kbd>Enter</kbd></td><td>打开选中框的字号、行间距设置</td></tr>
-                <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>移动选中框，每次 1px</td></tr>
-                <tr><td><kbd>Shift</kbd> + 方向键</td><td>移动选中框，每次 10px</td></tr>
+                <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>移动选中框（多选时整体移动），每次 1px</td></tr>
+                <tr><td><kbd>Shift</kbd> + 方向键</td><td>移动选中框（多选时整体移动），每次 10px</td></tr>
                 <tr><td><kbd>Ctrl</kbd> + <kbd>←</kbd> / <kbd>→</kbd></td><td>缩小 / 增加宽度，每次 1px，左边保持固定</td></tr>
                 <tr><td><kbd>Ctrl</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></td><td>缩小 / 增加高度，每次 1px，上边保持固定</td></tr>
-                <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + 方向键</td><td>调整宽高，每次 10px</td></tr>
+                <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + 方向键</td><td>调整当前框宽高，每次 10px</td></tr>
             </tbody></table>
             <p>移动或拉伸时边框即时变化；连续操作停手满 1 秒后更新正式页面，期间所有移动和拉伸合计记为一步，可整体撤销或重做。预览模式只读。</p>
         </section>

@@ -297,26 +297,33 @@ app.jsonFileInput.addEventListener('change', async e => {
         return;
       }
       if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
-      const finishHistory=app.sessionApi?.begin('导入 JSON');
-      if(app.mergeMode)app.toggleMergeMode();
-      if(app.unmergeMode)app.toggleUnmergeMode();
-      app.mergeApi.mergeSelecting=false;
-      app.mergeApi.mergeSelectRect?.remove();
-      app.mergeApi.mergeSelectRect=null;
+      let finishHistory=null;
       const reader=new FileReader();
       app.jsonFileInput.dataset.importing = String(sequence);
       app.updateUnmergeBtn();
       importLoading.dataset.sequence=String(sequence);
       showImportLoading();
       reader.onload = async () => {
-        let committed=false;
+        let committed=false,mutated=false;
         const previousUnmergeLocked = app.mergeApi.unmergeLocked, previous = new Map(importedTexts), previousFonts = app.fontSettings.snapshot(), previousRecords = app.mergeRecords.map(record => [record, record.mergedText]);
         try {
           if (app.pdfDoc!==sourceDoc||sequence !== jsonImportSequence) return;
           const data = JSON.parse(String(reader.result).replace(/^\uFEFF/, ''));
           const segments = Array.isArray(data) ? data : Array.isArray(data.segments) ? data.segments : Object.entries(data).filter(([id]) => /^p\d+-/.test(id)).map(([id, text]) => ({ id, text }));
+          // 确认前不写入文本映射、不修改合并状态，也不开始或清空历史队列。
+          hideImportLoading();
+          const selection=await app.fontSettings.choose();
+          if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
+          if(!selection){app.setStatus('已取消 JSON 导入，页面内容和字体保持不变。');return;}
+          showImportLoading();
+          finishHistory=app.sessionApi?.begin('导入 JSON');
+          app.mergeApi.mergeSelecting=false;
+          app.mergeApi.mergeSelectRect?.remove();
+          app.mergeApi.mergeSelectRect=null;
+          mutated=true;
           importedTexts = new Map();
           const normalized = await normalizeImportedSegments(segments, data.idScheme);
+          if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
           for (const seg of normalized.segments) {
             if (seg && seg.id != null) {
               importedTexts.set(String(seg.id), String(seg.text ?? ''));
@@ -328,12 +335,7 @@ app.jsonFileInput.addEventListener('change', async e => {
           await reconcileRenderedSourceDataIds();
           await app.prepareImportedFonts();
           if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
-          // The font chooser is an intentional user step, not a busy state.
-          hideImportLoading();
-          const selection=await app.fontSettings.choose();
-          showImportLoading();
-          if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
-          if(selection)app.fontSettings.restore(selection);
+          app.fontSettings.restore(selection);
           app.setStatus('📥 正在应用文本和字体，请稍候…');
           app.invalidateImportedBackground();
           await app.yieldPdfUi();
@@ -354,12 +356,14 @@ app.jsonFileInput.addEventListener('change', async e => {
           if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.setStatus(`📥 已导入 JSON · 更新 ${count} 处文本${app.fontSettings.enabled?' · 字体已应用到全部页面':''}${previewError?'（PDF预览未完成）':''}`);
         } catch (err) {
           if (app.pdfDoc === sourceDoc && sequence === jsonImportSequence) {
-            app.mergeApi.unmergeLocked=previousUnmergeLocked;
-            importedTexts=previous;app.fontSettings.restore(previousFonts);
-            for(const [record,text]of previousRecords)record.mergedText=text;
-            app.invalidateImportedBackground();
-            try{await app.prepareImportedReplacementLayouts();applyImportedTexts();await app.refreshImportedPageBackgrounds();}
-            catch(restoreError){console.warn('恢复预览失败，原文本和字体设置已保留:',restoreError);}
+            if(mutated){
+              app.mergeApi.unmergeLocked=previousUnmergeLocked;
+              importedTexts=previous;app.fontSettings.restore(previousFonts);
+              for(const [record,text]of previousRecords)record.mergedText=text;
+              app.invalidateImportedBackground();
+              try{await app.prepareImportedReplacementLayouts();applyImportedTexts();await app.refreshImportedPageBackgrounds();}
+              catch(restoreError){console.warn('恢复预览失败，原文本和字体设置已保留:',restoreError);}
+            }
             app.setStatus(`❌ JSON 导入失败: ${err.message || '文件无效'}`);
           }
           console.error('JSON 导入失败:', err);

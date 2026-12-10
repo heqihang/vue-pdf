@@ -168,6 +168,13 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
         const tasks=[];
         for(const pageDiv of pageDivs.slice(offset,offset+2)){
           const number=Number(pageDiv.dataset.pageNumber);
+          // PDF generation may have replaced the fixed layout after the DOM
+          // was decorated. Rebind selection text and markers to that same
+          // layout, including when the rendered canvas is already cached.
+          if(app.pdfViewer?.getPageView(number-1)?.textLayer?.renderingDone){
+            app.applyImportedTexts(number,{deferBackground:true});
+            app.regionEditor.refresh(pageDiv);app.overflowApi.scan(pageDiv);
+          }
           if(!background.pages.has(number)&&!importedBackgroundTouchedPages.has(number)){delete pageDiv.dataset.pdfPreviewFailed;clearPending(pageDiv);continue;}
           const view=app.pdfViewer?.getPageView(number-1),canvas=view?.canvas||pageDiv.querySelector('.canvasWrapper canvas');
           if(!canvas||!view?.viewport||!canvas.width||!canvas.height)continue;

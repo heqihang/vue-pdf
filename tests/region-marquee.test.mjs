@@ -61,3 +61,41 @@ test('JSON导入前、预览模式及移动拉伸手柄不触发框选，小范�
   assert.deepEqual(f.app.regionEditor.selectedIds,['p1-1'])
  }finally{await f.window.happyDOM.close()}
 })
+
+test('选框只更新受影响区域；查找选中项限定当前页，DOM重绘后仍按稳定ID找回',async()=>{
+ const f=fixture();try{
+  const other=f.document.querySelector('[data-id="p2-1"]');let unrelatedWrites=0,globalScans=0
+  const set=other.setAttribute.bind(other),query=f.app.viewerDiv.querySelectorAll.bind(f.app.viewerDiv)
+  other.setAttribute=(...args)=>{unrelatedWrites++;return set(...args)}
+  f.app.viewerDiv.querySelectorAll=(...args)=>{globalScans++;return query(...args)}
+  f.app.regionEditor.select(f.spans[0]);f.app.regionEditor.select(f.spans[1])
+  for(let i=0;i<20;i++)assert.equal(f.app.regionEditor.selected,f.spans[1])
+  assert.equal(unrelatedWrites,0);assert.equal(globalScans,0)
+  assert.equal(f.spans[0].dataset.regionSelected,undefined);assert.equal(f.spans[1].dataset.regionSelected,'1')
+  const replacement=f.spans[1].cloneNode(true);replacement.dataset.id+='-replacement';f.spans[1].replaceWith(replacement)
+  assert.equal(f.app.regionEditor.selected,replacement)
+  f.app.regionEditor.select(null);assert.equal(replacement.dataset.regionSelected,undefined)
+ }finally{await f.window.happyDOM.close()}
+})
+
+
+test('普通点击不预先测量整页框选候选；仅实际拖动时读取几何位置',async()=>{
+ const f=fixture();try{
+  let measurements=0
+  for(const span of f.spans){const get=span.getBoundingClientRect;span.getBoundingClientRect=()=>{measurements++;return get()}}
+  f.pointer(f.spans[0],'pointerdown',20,30);f.pointer(f.spans[0],'pointerup',20,30)
+  f.spans[0].dispatchEvent(new f.window.MouseEvent('click',{bubbles:true}))
+  assert.equal(measurements,0);assert.deepEqual(f.app.regionEditor.selectedIds,['p1-1'])
+  await f.drag(15,25,165,55);assert.ok(measurements>0)
+  assert.deepEqual(f.app.regionEditor.selectedIds,['p1-1','p1-2','p1-3'])
+ }finally{await f.window.happyDOM.close()}
+})
+
+test('框选四项时，末项蓝框窄于透明布局盒也完整选中',async()=>{
+ const f=fixture();try{
+  const last=f.spans[3];last.style.width='400px';last.style.height='20px';last.style.setProperty('--span-boundary-width','10%')
+  last.getBoundingClientRect=()=>({left:170,right:570,top:30,bottom:50,width:400,height:20})
+  await f.drag(15,25,230,55)
+  assert.deepEqual(f.app.regionEditor.selectedIds,['p1-1','p1-2','p1-3','p1-4'])
+ }finally{await f.window.happyDOM.close()}
+})

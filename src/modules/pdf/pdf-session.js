@@ -59,6 +59,49 @@
     if(!new TextDecoder().decode(new Uint8Array(pdf,0,Math.min(1024,pdf.byteLength))).includes('%PDF-'))fail();
     return {state,pdf};
   };
+  // PDF.js can reset a view or cancel its text layer while history is restored.
+  // Drive the current view instead of polling a stale renderingDone forever.
+  const settleHistoryPage=async(app,scope,{timeout=15000,interval=25}={})=>{
+    const doc=app.pdfDoc,number=app.pdfViewer.currentPageNumber;
+    const release=app.smartMerge.enableMergeFrameScheduler();
+    let view,queue,drawError,deadline=Date.now()+timeout,recovered=false;
+    const releaseView=()=>{if(view)view.renderingQueue=queue;};
+    const attach=next=>{releaseView();view=next;queue=view.renderingQueue;view.renderingQueue=null;drawError=null;};
+    try{
+      for(;;){
+        if(doc!==app.pdfDoc)throw new Error('PDF 已切换，请在新文件加载完成后重试。');
+        const next=app.pdfViewer.getPageView(number-1);
+        if(!next)throw new Error('无法获取待恢复的页面，请重试。');
+        if(next!==view)attach(next);
+        if(!view.pdfPage)view.setPdfPage(await doc.getPage(number));
+        if(view.renderingState===0){
+          drawError=null;
+          const drawingView=view;
+          Promise.resolve(view.draw()).catch(error=>{if(view===drawingView)drawError=error;});
+        }
+        if(view.renderingState===2)view.resume?.();
+        const text=view.textLayer;
+        const cancelledText=view.renderingState===3&&text&&!text.renderingDone&&
+          Object.prototype.hasOwnProperty.call(text,'textLayerRenderTask')&&!text.textLayerRenderTask;
+        if(drawError||cancelledText||Date.now()>=deadline){
+          if(recovered)throw drawError||new Error('页面渲染未能完成，请重新尝试撤销或重做。');
+          if(drawError&&drawError.name!=='RenderingCancelledException')throw drawError;
+          recovered=true;drawError=null;deadline=Date.now()+timeout;
+          view.reset();
+          continue;
+        }
+        if(view.renderingState===3&&(!view.textLayer||view.textLayer.renderingDone))return;
+        await new Promise(resolve=>scope.setTimeout(resolve,interval));
+      }
+    }finally{releaseView();release();}
+  };
+  const afterHistoryPaint=scope=>new Promise(resolve=>{
+    let frame,timer;
+    const done=()=>{scope.clearTimeout(timer);if(frame!=null)scope.cancelAnimationFrame(frame);resolve();};
+    // A hidden tab has no animation frames. Do not hold the history lock for it.
+    timer=scope.setTimeout(done,100);
+    frame=scope.requestAnimationFrame(done);
+  });
   export const PDFSession =Object.freeze({create:app=>{
 const scope = app.scope;
 const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame, MutationObserver } = scope;
@@ -74,19 +117,12 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     document.body.append(loading);
     const waitForPage=async()=>{
       const doc=app.pdfDoc,number=app.pdfViewer.currentPageNumber;
-      const view=app.pdfViewer.getPageView(number-1);
-      if(!view)return;
-      if(!view.pdfPage)view.setPdfPage(await doc.getPage(number));
-      if(view.renderingState===0)await view.draw();
-      while(app.pdfDoc===doc&&(view.renderingState!==3||view.textLayer&&!view.textLayer.renderingDone)){
-        if(view.renderingState===2)view.resume?.();
-        await new Promise(resolve=>setTimeout(resolve,25));
-      }
-      if(doc!==app.pdfDoc)return;
+      await settleHistoryPage(app,app.scope);
+      if(doc!==app.pdfDoc)throw new Error('PDF 已切换');
       await app.pageTextLayerRefreshTasks.get(number);
       if(app.importedTexts.size||app.fontSettings.enabled||app.regionEditor.size)await app.refreshImportedPageBackgrounds(number);
       app.regionEditor.refresh();app.overflowApi.scan();
-      await new Promise(resolve=>window.requestAnimationFrame(()=>window.requestAnimationFrame(resolve)));
+      await afterHistoryPaint(app.scope);
     };
     const past=[],future=[],keys=['merges','texts','regions','fonts','locked'];
     let busy=false,replaying=false,active=null,geometryEntry=null,geometryDeadline=0;
@@ -216,7 +252,13 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(JSON.stringify(before.get(id))!==JSON.stringify(after.get(id)))pages.add(Number(/^p(\d+)-/.exec(id)?.[1]));
       }
       if(mergesChanged){
-        for(const record of [...current,...state.merges])pages.add(record.pageNum);
+        const oldPages=new Map(),newPages=new Map();
+        for(const [rows,map]of [[current.map(copyRecord),oldPages],[state.merges,newPages]]){
+          for(const record of rows){if(!map.has(record.pageNum))map.set(record.pageNum,[]);map.get(record.pageNum).push(record);}
+        }
+        for(const pageNum of new Set([...oldPages.keys(),...newPages.keys()])){
+          if(JSON.stringify(oldPages.get(pageNum)||[])!==JSON.stringify(newPages.get(pageNum)||[]))pages.add(pageNum);
+        }
         // Restore original selection spans in the existing text layer. The
         // original PDF, workers and embedded fonts remain loaded.
         for(const pageNum of pages){
@@ -268,7 +310,6 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           for(const node of controls)if(!node.hasAttribute('inert')){node.setAttribute('inert','');frozen.push(node);}
         }
         const result=await action();
-        if(!modal)await waitForPage();
         return result;
       }finally{
         if(modal&&dialog.open)dialog.close();
@@ -308,7 +349,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return run(async()=>{
         if(entry.geometry){
           const previous=entry.geometry.map(change=>({id:change.id,snapshot:app.regionEditor.geometrySnapshot(change.id)}));
-          try{await app.regionEditor.restoreGeometries(entry.geometry.map(change=>({id:change.id,snapshot:undo?change.before:change.after})));}
+          try{
+            await app.regionEditor.restoreGeometries(entry.geometry.map(change=>({id:change.id,snapshot:undo?change.before:change.after})));
+            await waitForPage();
+          }
           catch(error){
             try{await app.regionEditor.restoreGeometries(previous);}
             catch(rollback){console.warn('区域预览恢复失败:',rollback);}
@@ -325,6 +369,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           // drawing layers cannot leak into the restored revision.
           if(canRestoreInPlace(state))await restoreInPlace(state);
           else await apply({state,pdf});
+          await waitForPage();
           from.pop();to.push(entry);
           app.setStatus((undo?'已撤销：':'已重做：')+entry.label);
           return true;
@@ -343,7 +388,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       loading.style.setProperty('--pdf-toolbar-height',Math.ceil(undoButton.closest('.toolbar').getBoundingClientRect().height)+'px');
       loading.hidden=false;app.viewerContainer.setAttribute('aria-busy','true');
       try{
-        await new Promise(resolve=>window.requestAnimationFrame(resolve));
+        await afterHistoryPaint(app.scope);
         return await travelImpl(undo);
       }finally{loading.hidden=true;app.viewerContainer.removeAttribute('aria-busy');travelling=false;}
     };

@@ -157,6 +157,7 @@ const setPdfOpenFirstPage = doc => {
 
 const previewRevisions=new WeakMap();
 const generateEditedPdf = async (options={}) => {
+      const omitted=new Set(options.omitRegionIds||[]);
       const onlyPage=Number.isInteger(options.pageNum)&&options.pageNum>0&&options.pageNum<=app.pdfDoc.numPages?options.pageNum:null;
       await app.prepareImportedFonts();
       if(!options.layoutsPrepared)await app.prepareImportedReplacementLayouts(onlyPage);
@@ -170,13 +171,13 @@ const generateEditedPdf = async (options={}) => {
         const text = app.importedTexts.get(merge.dataId) ?? merge.mergedText;
         return app.fontSettings.enabled || app.regionEditor.has(merge.dataId) || !!merge.replacementFlow || String(text ?? '') !== String(initialText ?? '');
       });
-      if (editedMerges.length === 0 && plainImportedEdits.length === 0) return null;
+      if (editedMerges.length === 0 && plainImportedEdits.length === 0 && !omitted.size) return null;
 
       // Repeated undo/redo often revisits the exact same page layout.
       // Cache only small single-page vector PDFs, scoped to the source document.
       const sourceDoc=app.pdfDoc;
       const revisionKey=options.preview&&onlyPage?JSON.stringify({
-        page:onlyPage,fonts:app.fontSettings.snapshot(),edits:plainImportedEdits,
+        page:onlyPage,omit:[...omitted].sort(),fonts:app.fontSettings.snapshot(),edits:plainImportedEdits,
         regions:app.regionEditor.snapshot(),
         merges:editedMerges.map(record=>Object.fromEntries(['dataId','mergedText','leftPt','topPt','widthPt','heightPt','fontSizePt','lineHeightPt','fontFamily','importedFontFamily','fontColor','fontWeight','fontStyle','originalFontName','replacementFontName','replacementFixed','replacementFlow'].map(key=>[key,record[key]])))
       }):null;
@@ -194,10 +195,11 @@ const generateEditedPdf = async (options={}) => {
 
       // 先从原内容流中真正移除被替换区域的旧文本对象。若只画白色矩形，
       // 旧文字虽然不可见，仍会参与复制和拖选，并与新文字交叉排序。
-      const nativeFlowReplays = new Map(app.fontSettings.enabled ? [] : editedMerges.filter(record=>!app.regionEditor.has(record.dataId)).map(record => [record, app.captureOriginalMergeFlow(pdfLibDoc, pages[record.pageNum - 1], record, fontCache)]));
+      const nativeFlowReplays = new Map(app.fontSettings.enabled ? [] : editedMerges.filter(record=>!omitted.has(record.dataId)&&!app.regionEditor.has(record.dataId)).map(record => [record, app.captureOriginalMergeFlow(pdfLibDoc, pages[record.pageNum - 1], record, fontCache)]));
       // 同样位移的原表格文字批量原样重放，保留字形、字距和字号，避免逐格重排。
       const nativePlainGroups = new Map(), nativePlainReplays = new Map();
       for (const edit of plainImportedEdits) {
+        if(omitted.has(edit.dataId))continue;
         const shift = edit.replacementLayout?.nativeShift, index = Number(/^p\d+-(\d+)$/.exec(edit.dataId)?.[1]);
         if (!shift || !index || edit.newText !== edit.originalText) continue;
         const key = `${edit.pageNum}:${shift.x.toFixed(6)}:${shift.y.toFixed(6)}`;
@@ -238,6 +240,18 @@ const generateEditedPdf = async (options={}) => {
       for (const _edit of plainImportedEdits) {
         addTextRemovalBox(_edit.pageNum, app.getPlainImportedEditBounds(_edit));
       }
+      // 旧恢复文件中的原文区域可能没有替换模型，也需要在移动底图里移除。
+      const coveredIds=new Set([...editedMerges.map(record=>record.dataId),...plainImportedEdits.map(edit=>edit.dataId)]);
+      for(const id of omitted){
+        if(coveredIds.has(id))continue;
+        const match=/^p(\d+)-(\d+)$/.exec(id),record=app.mergeApi.mergeRecords.find(record=>record.dataId===id);
+        const number=record?.pageNum||Number(/^p(\d+)-/.exec(id)?.[1]);
+        if(!number||onlyPage&&number!==onlyPage)continue;
+        await app.getPageTextContent(number);
+        let indices=record?app.mergeApi.getMergeSourceIndices(record):match?[Number(match[2])]:[];
+        if(!indices.length){const annotation=(await app.getPageAnnotationTexts(number)).find(row=>row.id===id);indices=annotation?.sourceItems.map(source=>source.index)||[];}
+        for(const box of app.getOriginalSourceBoxes(number,indices))addTextRemovalBox(number,box);
+      }
       let removedOriginalTextCount = 0;
       textRemovalBoxesByPage.forEach((boxes, pageNum) => {
         const removalTargetPage = pages[pageNum - 1];
@@ -253,6 +267,7 @@ const generateEditedPdf = async (options={}) => {
       // 处理合并记录
       let drawnMerges=0;
       for (const merge of editedMerges) {
+        if(omitted.has(merge.dataId))continue;
         if(drawnMerges++%16===0)await app.yieldPdfUi();
         if (nativeFlowReplays.get(merge)) { app.appendOriginalTextFlow(pdfLibDoc, pages[merge.pageNum - 1], nativeFlowReplays.get(merge));vectorTextCount++;continue; }
         const page = pages[merge.pageNum - 1];
@@ -355,6 +370,7 @@ const generateEditedPdf = async (options={}) => {
       // 处理未合并但由 JSON 按 data-id 修改的普通文本。
       let plainEditCount = 0;
       for (const [editIndex,_edit2] of plainImportedEdits.entries()) {
+        if(omitted.has(_edit2.dataId))continue;
         if(editIndex%32===0)await app.yieldPdfUi();
         if (nativePlainReplays.has(_edit2)) {
           app.appendOriginalTextFlow(pdfLibDoc, pages[_edit2.pageNum-1], nativePlainReplays.get(_edit2));

@@ -1,0 +1,21 @@
+/** 框选使用可见边框，不使用可能更宽的透明文字布局盒。 */
+export const PDFRegionHit=Object.freeze({
+  rect(element,css){
+    const raw=element.getBoundingClientRect(),match=/^matrix\(([^)]+)\)$/.exec(css.transform||'');
+    const m=match?match[1].split(',').map(Number):[1,0,0,1,0,0];
+    if(!m.every(Number.isFinite))return raw;
+    const [a,b,c,d]=m,sx=Math.hypot(a,b)||1,sy=Math.hypot(c,d)||1;
+    const w=parseFloat(css.width)||raw.width/sx,h=parseFloat(css.height)||raw.height/sy;
+    const length=(value,total,fallback)=>value.trim()?parseFloat(value)*(value.trim().endsWith('%')?total/100:1):fallback;
+    const custom=element.dataset.regionCustom==='1';
+    const left=custom?0:length(css.getPropertyValue('--span-boundary-left'),w,0),width=custom?w:length(css.getPropertyValue('--span-boundary-width'),w,w);
+    const originX=raw.left-Math.min(0,a*w,c*h,a*w+c*h),originY=raw.top-Math.min(0,b*w,d*h,b*w+d*h);
+    const points=[[left,-2],[left+width,-2],[left,h],[left+width,h]].map(([x,y])=>({x:originX+a*x+c*y,y:originY+b*x+d*y}));
+    const x0=Math.min(...points.map(p=>p.x)),x1=Math.max(...points.map(p=>p.x)),y0=Math.min(...points.map(p=>p.y)),y1=Math.max(...points.map(p=>p.y));
+    return {left:x0,right:x1,top:y0,bottom:y1,width:x1-x0,height:y1-y0};
+  },
+  intersects(rect,box){
+    const width=Math.min(rect.right,box.right)-Math.max(rect.left,box.left),height=Math.min(rect.bottom,box.bottom)-Math.max(rect.top,box.top);
+    return width>=Math.min(2,rect.width/2)&&height>=Math.min(2,rect.height/2);
+  }
+});

@@ -6,29 +6,35 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
   document.body.append(dialog);
   const list=dialog.querySelector('.batch-review-list'),message=dialog.querySelector('[data-message]'),confirm=dialog.querySelector('[data-confirm]'),highlights=dialog.querySelector('.batch-review-highlights');
   let pending=null,epoch=0,located=null,paintFrame=null;
+  const markers=new Map();
+  const clearHighlights=()=>{markers.clear();highlights.replaceChildren();};
   const frame=()=>new Promise(resolve=>window.requestAnimationFrame(resolve));
   const targets=(page,ids)=>{
     const wanted=new Set(ids),seen=new Set();
-    return [...page.querySelectorAll('[data-id]')].filter(element=>{
-      const id=element.dataset.id.replace(/-replacement$/,'');if(!wanted.has(id)||seen.has(id))return false;
+    const result=[];
+    for(const element of page.querySelectorAll('[data-id]')){
+      const id=element.dataset.id.replace(/-replacement$/,'');if(!wanted.has(id)||seen.has(id))continue;
       const rect=element.getBoundingClientRect(),css=window.getComputedStyle(element);
-      if(!rect.width||!rect.height||css.display==='none'||css.visibility==='hidden'||css.opacity==='0')return false;
-      seen.add(id);return true;
-    });
+      if(!rect.width||!rect.height||css.display==='none'||css.visibility==='hidden'||css.opacity==='0')continue;
+      seen.add(id);result.push({id,element,rect});
+    }
+    return result;
   };
   const paint=()=>{
-    highlights.replaceChildren();
-    if(!pending||!located||pending.doc!==app.pdfDoc||!located.page.isConnected)return;
+    if(!pending||!located||pending.doc!==app.pdfDoc||!located.page.isConnected){clearHighlights();return;}
     const {page,report}=located,container=app.viewerContainer?.getBoundingClientRect();
     const viewport={left:Math.max(0,container?.left||0),top:Math.max(0,container?.top||0),right:Math.min(window.innerWidth,container?.right||window.innerWidth),bottom:Math.min(window.innerHeight,container?.bottom||window.innerHeight)};
-    let visible=0;
-    for(const element of targets(page,report.ids)){
-      const rect=element.getBoundingClientRect();
-      if(rect.right<=viewport.left||rect.left>=viewport.right||rect.bottom<=viewport.top||rect.top>=viewport.bottom)continue;
-      visible++;const marker=document.createElement('div');marker.className='batch-review-highlight';
-      Object.assign(marker.style,{left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px'});highlights.append(marker);
+    // 先读取所有目标的几何数据，再更新样式；滚动时复用高亮节点。
+    const visible=targets(page,report.ids).filter(({rect})=>rect.right>viewport.left&&rect.left<viewport.right&&rect.bottom>viewport.top&&rect.top<viewport.bottom);
+    const visibleIds=new Set(visible.map(target=>target.id));
+    for(const [id,marker]of markers)if(!visibleIds.has(id)){marker.remove();markers.delete(id);}
+    for(const {id,rect}of visible){
+      let marker=markers.get(id);
+      if(!marker){marker=document.createElement('div');marker.className='batch-review-highlight';markers.set(id,marker);highlights.append(marker);}
+      for(const [key,value]of Object.entries({left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px'}))if(marker.style[key]!==value)marker.style[key]=value;
     }
-    message.textContent=report.ids.length?`第 ${report.pageNum} 页：当前可见并已高亮 ${visible} / ${report.ids.length} 个目标区域。${visible?'':'目标不在当前视野内，请重新定位。'}`:`第 ${report.pageNum} 页没有可应用区域，请查看排除原因。`;
+    const text=report.ids.length?`第 ${report.pageNum} 页：当前可见并已高亮 ${visible.length} / ${report.ids.length} 个目标区域。${visible.length?'':'目标不在当前视野内，请重新定位。'}`:`第 ${report.pageNum} 页没有可应用区域，请查看排除原因。`;
+    if(message.textContent!==text)message.textContent=text;
   };
   const schedulePaint=()=>{
     if(!pending||!located||paintFrame!==null)return;
@@ -36,11 +42,11 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
   };
   const finish=accepted=>{
     if(!pending)return;
-    const state=pending;pending=null;located=null;epoch++;if(paintFrame!==null){window.cancelAnimationFrame(paintFrame);paintFrame=null;}highlights.replaceChildren();
+    const state=pending;pending=null;located=null;epoch++;if(paintFrame!==null){window.cancelAnimationFrame(paintFrame);paintFrame=null;}clearHighlights();
     if(dialog.open)dialog.close();state.resolve(accepted);
   };
   const locate=async report=>{
-    const state=pending,token=++epoch;located=null;highlights.replaceChildren();confirm.disabled=true;message.textContent=`正在定位第 ${report.pageNum} 页…`;
+    const state=pending,token=++epoch;located=null;clearHighlights();confirm.disabled=true;message.textContent=`正在定位第 ${report.pageNum} 页…`;
     try{
       app.pdfViewer.currentPageNumber=report.pageNum;
       const layer=await app.smartMerge.ensurePageTextLayer(report.pageNum);
@@ -50,7 +56,7 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
       const elements=targets(page,report.ids);
       if(report.ids.length&&!elements.length)throw new Error('未找到目标文字区域，请稍后重试');
       // 页中心不等于匹配位置；先滚到第一个真实目标，再等滚动与文本层布局稳定。
-      (elements[0]||page).scrollIntoView({block:elements.length?'center':'start',inline:'nearest',behavior:'instant'});
+      (elements[0]?.element||page).scrollIntoView({block:elements.length?'center':'start',inline:'nearest',behavior:'instant'});
       await app.yieldPdfUi();await frame();await frame();
       if(pending!==state||epoch!==token||state.doc!==app.pdfDoc)return;
       located={page,report};paint();
@@ -66,7 +72,7 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
   window.addEventListener('resize',schedulePaint);
   app.eventBus?.on('textlayerrendered',schedulePaint);app.eventBus?.on('pagerendered',schedulePaint);
   return Object.freeze({get open(){return dialog.open;},cancel:()=>finish(false),confirm({reports,count,groups=0}){
-    finish(false);list.replaceChildren();highlights.replaceChildren();message.textContent='可点击“定位”查看页面中的目标区域。';
+    finish(false);list.replaceChildren();clearHighlights();message.textContent='可点击“定位”查看页面中的目标区域。';
     const affected=reports.filter(row=>row.ids.length);
     dialog.querySelector('[data-summary]').textContent=`找到 ${count} 个目标区域${groups?`（${groups} 个组合）`:''}，涉及 ${affected.length} 页。`;
     for(const report of reports){
