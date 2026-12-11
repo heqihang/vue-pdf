@@ -829,11 +829,16 @@
             .toolbar .toolbar-actions { gap:6px; }
             .toolbar .toolbar-divider { display:none; }
         }
-        .history-loading {
+        .history-loading, .region-geometry-loading {
             position:fixed; z-index:150; inset:var(--pdf-toolbar-height,56px) 0 0;
             display:flex; align-items:center; justify-content:center;
             background:#e2e8f0b8; backdrop-filter:blur(2px);
         }
-        .history-loading[hidden] { display:none; }
-        .history-loading-card { display:flex; align-items:center; gap:12px; padding:20px 24px; border-radius:12px; background:white; color:#263244; box-shadow:0 8px 32px #0f172a25; font:14px/1.5 sans-serif; }
-        .history-loading .loading-spinner { width:24px; height:24px; border-width:3px; }
+        .history-loading[hidden], .region-geometry-loading[hidden] { display:none; }
+                /* 区域操作沿用 1 秒防抖，仅在实际渲染时过渡，不打断连续键盘操作。 */
+        .region-geometry-loading { opacity:0; pointer-events:none; transition:opacity .14s ease; }
+        .region-geometry-loading[data-active="1"] { opacity:1; pointer-events:auto; }
+        @media (prefers-reduced-motion:reduce) { .region-geometry-loading { transition:none; } }
+        @media print { .region-geometry-loading { display:none !important; } }
+.history-loading-card { display:flex; align-items:center; gap:12px; padding:20px 24px; border-radius:12px; background:white; color:#263244; box-shadow:0 8px 32px #0f172a25; font:14px/1.5 sans-serif; }
+        .history-loading .loading-spinner, .region-geometry-loading .loading-spinner { width:24px; height:24px; border-width:3px; }

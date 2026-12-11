@@ -480,6 +480,33 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(sequence===generation){busy=false;batchPending=false;batchLoading.hidden=true;}
       }
     };
+    const geometryLoading=document.createElement('div');
+    geometryLoading.className='region-geometry-loading';geometryLoading.hidden=true;
+    geometryLoading.setAttribute('role','status');geometryLoading.setAttribute('aria-live','polite');
+    geometryLoading.innerHTML='<div class="history-loading-card"><div class="loading-spinner" aria-hidden="true"></div><span>正在更新区域并渲染页面…</span></div>';
+    document.body.append(geometryLoading);
+    let geometryLoadingTimer=null;
+    const hideGeometryLoading=(immediate=false)=>{
+      clearTimeout(geometryLoadingTimer);geometryLoadingTimer=null;
+      delete geometryLoading.dataset.active;
+      if(immediate)geometryLoading.hidden=true;
+      else geometryLoadingTimer=setTimeout(()=>{geometryLoading.hidden=true;geometryLoadingTimer=null;},160);
+    };
+    const showGeometryLoading=()=>{
+      clearTimeout(geometryLoadingTimer);geometryLoadingTimer=null;
+      geometryLoading.style.setProperty('--pdf-toolbar-height',Math.ceil(document.querySelector('.toolbar')?.getBoundingClientRect().height||56)+'px');
+      geometryLoading.hidden=false;
+      geometryLoading.getBoundingClientRect();
+      geometryLoading.dataset.active='1';
+      // Paint the transition before expensive font/layout work. Hidden tabs
+      // must still complete even when animation frames are suspended.
+      return new Promise(resolve=>{
+        let frame,timer;
+        const done=()=>{clearTimeout(timer);window.cancelAnimationFrame(frame);resolve();};
+        timer=setTimeout(done,80);
+        frame=window.requestAnimationFrame(()=>{clearTimeout(timer);timer=setTimeout(done,0);});
+      });
+    };
     const dirtyGeometry=new Map();
     const geometryDebounceMs=1000;
     let geometryBatch=null,geometryTimer=null,geometryDeadline=0;
@@ -499,6 +526,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       batch.running=true;
       const pages=[...dirtyGeometry.values()];dirtyGeometry.clear();
       try{
+        await showGeometryLoading();
         for(const page of pages){
           if(batch!==geometryBatch)return;
           try{await refresh(page);}catch(error){batch.error=error;}
@@ -508,7 +536,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(batch===geometryBatch){
           if(dirtyGeometry.size)scheduleGeometryPaint();
           else {
-            geometryBatch=null;
+            geometryBatch=null;hideGeometryLoading();
             if(batch.error)batch.reject(batch.error);else batch.resolve();
           }
         }
@@ -533,6 +561,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return batch?.done||Promise.resolve();
     };
     const resetGeometryPaint=()=>{
+      hideGeometryLoading(true);
       clearGeometryTimer();dirtyGeometry.clear();
       const batch=geometryBatch;geometryBatch=null;batch?.resolve();
     };
