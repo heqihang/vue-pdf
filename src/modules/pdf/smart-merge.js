@@ -51,6 +51,9 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
         if (originalLines.every(text => /^[\s\d.,%()[\]<>≤≥=+−–\-±/:T]+$/.test(text))) return /^[[(]?\d{4}\s*[-/]/.test(compact) ? normalized : compact;
       }
       if (smartMergeDocumentProfile === 'hpp737-statistical-listing') return joinMergedTextParts(originalLines).replace(/HPP\s+737/g, 'HPP737');
+      if (smartMergeDocumentProfile === 'hs20122-annotated-crf' && paragraph.lines.every(line => line.structuredCell?.startsWith('hs-blue-'))) {
+        return joinMergedTextParts(originalLines).replace(/\b([A-Z]{12,})\s+([A-Z]{1,10}=)/g, '$1$2');
+      }
       if (smartMergeDocumentProfile === 'shr-data-review' || paragraph.lines.every(line => line.studyTextBlock || line.tableCell !== undefined)) return joinMergedTextParts(originalLines, smartMergeDocumentProfile === 'sim0718-ecrf', smartMergeDocumentProfile === 'shr-subject-listing');
     };
 
@@ -903,7 +906,7 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
         const scale = layerRect.width / formLayout.width;
         const blueCells = formLayout.hsBlueCells || [];
         for (const item of raw) {
-          if (/^[（(]?(?:yyyy[-/]MM(?:[-/]dd)?|HH:mm(?::ss)?)[）)]?$/i.test(item.text)) item.structuredIndependent = true;
+          if (/^[（(]?(?:yyyy[-/]MM(?:[-/]dd)?|HH:mm(?::ss)?)[）)]?$/i.test(item.text) || /^\$null$/i.test(item.text)) item.structuredIndependent = true;
           const box = blueCells.find(cell => item.left >= cell.left * scale - 2 && item.right <= cell.right * scale + 2 && (item.top + item.bottom) / 2 >= cell.top * scale && (item.top + item.bottom) / 2 <= cell.bottom * scale);
           if (box) {
             item.structuredCell = `hs-blue-${blueCells.indexOf(box)}`;
@@ -912,17 +915,19 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
           }
         }
         // 同一个蓝底框里既可能有换行续文，也可能有多条独立编码。
-        // 新的编码赋值另起一组；若上一行末尾是断开的英文代码，
-        // 下一行只有短后缀（例如 CARCINOM / A=），仍接回原组。
+        // 新的编码赋值或独立的长编码名另起一组；若上一行只有断开的
+        // 英文编码名前缀，下一行是其后缀（如 AMERICAN... / TIVE=），
+        // 则接回原组。单独一行的 $null 是占位符，不属于上一条说明。
         blueCells.forEach((_, index) => {
           const items = raw.filter(item => item.structuredCell === `hs-blue-${index}`).sort((a, b) => a.top - b.top);
           let part = 0;
           items.forEach((item, position) => {
             const previous = items[position - 1];
             const code = /^([A-Z][A-Z0-9_]*)=/.exec(item.text);
-            const brokenCode = code && code[1].length <= 3 && /[A-Z]{4,}$/.test(previous?.text || '');
+            const brokenCode = code && /[A-Z]{12,}$/.test(previous?.text || '') && code[1].length <= 10 || code && code[1].length <= 3 && /[A-Z]{4,}$/.test(previous?.text || '');
+            const newCodePrefix = /^[A-Z]{10,}$/.test(item.text) && !/=/.test(item.text) && !/^[A-Z]{10,}$/.test(previous?.text || '');
             const separateIdentifier = /^[A-Z][A-Z0-9_]*\([A-Z][A-Z0-9_]*\)$|^\$\d+(?:\.\d+)?$/.test(item.text);
-            if (position && (code && !brokenCode || separateIdentifier)) part++;
+            if (position && (code && !brokenCode || newCodePrefix || separateIdentifier || item.structuredIndependent)) part++;
             item.structuredCell = item.tableCell = `hs-blue-${index}-part-${part}`;
           });
         });
