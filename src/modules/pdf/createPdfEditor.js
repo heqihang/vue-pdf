@@ -1,3 +1,4 @@
+import { PDFCellText } from './pdf-cell-text.js'
 import { createDomScope } from '@/utils/dom-scope.js'
 import { pdfjsLib, pdfjsViewer, pdfResourceBase } from '@/services/pdf-runtime.js'
 import { PDFFontSettings } from './pdf-font-settings.js'
@@ -344,7 +345,7 @@ const loadPdf = async (buffer, name, requestId, {quiet=false}={}) => {
           standardFontDataUrl: `${pdfResourceBase}standard_fonts/`
         });
         pdfLoadingTask = task;
-        loadedDoc = await task.promise;
+        loadedDoc = PDFCellText.install(await task.promise,pdfjsLib.OPS);
         if (requestId !== loadRequestId) {
           discardStaleLoad();
           return;
