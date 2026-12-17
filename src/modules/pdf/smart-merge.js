@@ -132,6 +132,41 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
     const isShrBatchCodeList = text => /[+＋]/.test(text) && /[A-Za-z]/.test(text) && /^[A-Za-z\d+＋\s\-]+$/.test(text);
     const getSmartMergeFormLayout = async (textLayer, pageNum) => {
       const spans = [...textLayer.querySelectorAll('span')];
+      // 注释 CRF 的目录有整页跳转链接，但条目之间可能紧贴且文字重复。
+      // 按 PDF 的链接结构识别目录，保留每条原始边界，不把相邻入口误当续行。
+      if (smartMergeDocumentProfile === 'hs20122-annotated-crf') {
+        const page = await app.pdfDoc.getPage(pageNum);
+        const links = (await page.getAnnotations()).filter(item => item.subtype === 'Link');
+        if (links.length >= 5) return {
+          structuredCrf: true, directory: true, mergeDirectoryWraps: false,
+          width: page.getViewport({scale: 1}).width, rules: []
+        };
+        // 右栏的蓝底说明由真正的填充矩形定义。依据同一个矩形分组，
+        // 不跨相邻说明框，也不把左栏问题与右栏编码串在一起。
+        const viewport = page.getViewport({scale: 1}), operators = await page.getOperatorList();
+        const cells = [], stack = [];
+        let matrix = [1, 0, 0, 1, 0, 0], fillColor = null;
+        operators.fnArray.forEach((operation, index) => {
+          const args = operators.argsArray[index];
+          if (operation === pdfjsLib.OPS.save) stack.push({matrix: matrix.slice(), fillColor});
+          else if (operation === pdfjsLib.OPS.restore) ({matrix, fillColor} = stack.pop() || {matrix, fillColor});
+          else if (operation === pdfjsLib.OPS.transform) matrix = pdfjsLib.Util.transform(matrix, args);
+          else if (operation === pdfjsLib.OPS.setFillRGBColor) fillColor = [...args];
+          else if (operation === pdfjsLib.OPS.constructPath && fillColor?.[0] === 135 && fillColor[1] === 199 && fillColor[2] === 247 && operators.fnArray[index + 1] === pdfjsLib.OPS.fill) {
+            const transform = pdfjsLib.Util.transform(viewport.transform, matrix);
+            let offset = 0;
+            for (const path of args[0]) {
+              if (path !== pdfjsLib.OPS.rectangle) break;
+              const [x, y, width, height] = args[1].slice(offset, offset + 4); offset += 4;
+              const points = [[x, y], [x + width, y], [x, y + height], [x + width, y + height]].map(point => [transform[0] * point[0] + transform[2] * point[1] + transform[4], transform[1] * point[0] + transform[3] * point[1] + transform[5]]);
+              const left = Math.min(...points.map(point => point[0])), right = Math.max(...points.map(point => point[0]));
+              const top = Math.min(...points.map(point => point[1])), bottom = Math.max(...points.map(point => point[1]));
+              if (left > viewport.width * .5 && right - left > 15 && bottom - top > 10) cells.push({left, right, top, bottom});
+            }
+          }
+        });
+        return {width: viewport.width, hsBlueCells: cells};
+      }
       const nativeTable = ['hpp737-statistical-listing', 'shr-subject-listing', 'shr-drug-batch-table', 'shr-crf-summary', 'shr-comparative-statistical-report', 'shr-data-review'].includes(smartMergeDocumentProfile);
       const shrSubjectListing = smartMergeDocumentProfile === 'shr-subject-listing';
       const hppStatisticalListing = smartMergeDocumentProfile === 'hpp737-statistical-listing';
@@ -864,6 +899,44 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
       const footerItems = sourceItems.filter(item => item.top > layerRect.height * 0.8 && /^PRO_\d+(?:\.\d+)*\s*\(\s*\d+\s*\)$/i.test(item.text));
       const auditContentBottom = Math.min(layerRect.height, ...footerItems.map(item => item.top));
       const raw = sourceItems.filter(item => !footerItems.includes(item));
+      if (smartMergeDocumentProfile === 'hs20122-annotated-crf') {
+        const scale = layerRect.width / formLayout.width;
+        const blueCells = formLayout.hsBlueCells || [];
+        for (const item of raw) {
+          if (/^[（(]?(?:yyyy[-/]MM(?:[-/]dd)?|HH:mm(?::ss)?)[）)]?$/i.test(item.text)) item.structuredIndependent = true;
+          const box = blueCells.find(cell => item.left >= cell.left * scale - 2 && item.right <= cell.right * scale + 2 && (item.top + item.bottom) / 2 >= cell.top * scale && (item.top + item.bottom) / 2 <= cell.bottom * scale);
+          if (box) {
+            item.structuredCell = `hs-blue-${blueCells.indexOf(box)}`;
+            item.tableCell = item.structuredCell;
+            item.tableBounds = Object.fromEntries(Object.entries(box).map(([key, value]) => [key, value * scale]));
+          }
+        }
+        // 同一个蓝底框里既可能有换行续文，也可能有多条独立编码。
+        // 新的编码赋值另起一组；若上一行末尾是断开的英文代码，
+        // 下一行只有短后缀（例如 CARCINOM / A=），仍接回原组。
+        blueCells.forEach((_, index) => {
+          const items = raw.filter(item => item.structuredCell === `hs-blue-${index}`).sort((a, b) => a.top - b.top);
+          let part = 0;
+          items.forEach((item, position) => {
+            const previous = items[position - 1];
+            const code = /^([A-Z][A-Z0-9_]*)=/.exec(item.text);
+            const brokenCode = code && code[1].length <= 3 && /[A-Z]{4,}$/.test(previous?.text || '');
+            const separateIdentifier = /^[A-Z][A-Z0-9_]*\([A-Z][A-Z0-9_]*\)$|^\$\d+(?:\.\d+)?$/.test(item.text);
+            if (position && (code && !brokenCode || separateIdentifier)) part++;
+            item.structuredCell = item.tableCell = `hs-blue-${index}-part-${part}`;
+          });
+        });
+        // ECOG 评分注释的 0～5 说明属于同一个左侧单元格。原 PDF 将首尾
+        // 各绘成单独对象，中间四行也带句号；通用断句会留下两个蓝框。
+        const notes = raw.filter(item => /^备注\s*[：:]\s*0\s*=/.test(item.text));
+        notes.forEach((start, index) => {
+          const end = raw.find(item => /^5\s*=\s*死亡/.test(item.text) && item.top > start.top && item.top - start.top < start.height * 7 && Math.abs(item.left - start.left) < start.height * 2);
+          if (!end) return;
+          for (const item of raw) {
+            if (item.top >= start.top - 1 && item.top <= end.top + 1 && Math.abs(item.left - start.left) < start.height * 2) item.structuredCell = `ecog-note-${index}`;
+          }
+        });
+      }
       if (formLayout?.shrStatisticalReport && !formLayout.directory) {
         // 先分开数字和文字、相邻剂量列，再按视觉行组合，避免间距过小导致跨列。
         let anchors = raw.flatMap(item => {
@@ -1595,7 +1668,8 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
           // 稽查痕迹页中 “System-” 与下一行 “>Site(...)” 是同一条质疑记录。
           // “>” 不属于通用的小写/括号续行条件，需要为该版式单独放行。
           const tqcQueryWrap = isTqc3721Ecrf && /System-$/.test(previousCompact) && /^>Site\(/i.test(currentCompact);
-          if (!inStructuredCell && !inTableCell && !inStudyText && !inFormCell && !inNoteCell && !inAuditCell && !startsLikeContinuation && !previousIsLong && !inCheckboxOption && !continuesFieldLabel && !cm313CellWrap && !tqcHeaderWrap && !tqcQueryWrap) continue;
+          const hsWrappedLabel = smartMergeDocumentProfile === 'hs20122-annotated-crf' && previous.left < layerRect.width * .45 && line.left < layerRect.width * .45 && previousWidth > layerRect.width * .14 && /[\u3400-\u9fff]/.test(previous.text + line.text) && line.text.length <= 80 && !/[：:。！？?]$/.test(previous.text) && !/^[（(]?(?:yyyy[-/]MM(?:[-/]dd)?|HH:mm(?::ss)?)[）)]?$/i.test(line.text);
+          if (!inStructuredCell && !inTableCell && !inStudyText && !inFormCell && !inNoteCell && !inAuditCell && !startsLikeContinuation && !previousIsLong && !inCheckboxOption && !continuesFieldLabel && !cm313CellWrap && !tqcHeaderWrap && !tqcQueryWrap && !hsWrappedLabel) continue;
           const score = Math.abs(verticalGap) + leftDifference * 0.08 - overlapRatio * 4;
           if (score < bestScore) {
             best = previous;
@@ -1749,6 +1823,7 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
         const content = await firstPage.getTextContent();
         const firstPageText = content.items.map(item => item.str || '').join(' ');
         const compactFirstPageText = firstPageText.replace(/\s+/g, '');
+        if (/注释病例报告表/.test(compactFirstPageText) && /HS-20122-101/.test(compactFirstPageText) && /受试者筛选号/.test(compactFirstPageText) && doc.numPages > 100) return 'hs20122-annotated-crf';
         if (/数据审核决议/.test(compactFirstPageText) && /SHR-A1811/.test(compactFirstPageText) && /申办单位/.test(compactFirstPageText)) return 'shr-data-review';
         if (/中心编号.*受试者(?:代码|编号).*(?:研究药物|药物名称).*批号/.test(compactFirstPageText) && /生产日期.*有效期/.test(compactFirstPageText)) return 'shr-drug-batch-table';
         if (/16\.3患者病例报告表[（(]CRF[)）]/.test(compactFirstPageText) && /SHR-A1811/.test(compactFirstPageText)) return 'shr-crf-summary';
