@@ -264,6 +264,34 @@ const generateEditedPdf = async (options={}) => {
         console.warn('未识别到可安全移除的底层文本对象。');
       }
 
+      // 目录点线是原 PDF 的矢量图形。文字变长或变短后重画这一小段，
+      // 同时把链接注释的热区调整到可见文字宽度，避免覆盖点线。
+      const directoryPages=new Set([...plainImportedEdits.map(edit=>edit.pageNum),...editedMerges.map(merge=>merge.pageNum)]);
+      for(const number of directoryPages){
+        if(onlyPage&&number!==onlyPage)continue;
+        const page=pages[number-1];if(!page)continue;
+        for(const entry of await app.getDirectoryLeaderEdits(number)){
+          const {row,geometry,leaderEnd,pageNumberLeft,dotY}=entry;
+          if(omitted.has(row.id)||row.sourceItems.some(({index})=>omitted.has(`p${number}-${index}`)))continue;
+          // 从标题起点遮盖旧点线，避免原点线起点早于估算位置。
+          const eraseFrom=Math.min(row.bounds.x,geometry.start)-.5,eraseTo=pageNumberLeft-2;
+          if(eraseTo>eraseFrom)page.drawRectangle({x:eraseFrom,y:row.bounds.y,width:eraseTo-eraseFrom,height:row.bounds.height,color:PDFLib.rgb(1,1,1)});
+          // 用实际的圆点绘制，避免零长度虚线在平头端点下完全不可见。
+          const dotStart=geometry.right+8;
+          for(let x=dotStart;x<=leaderEnd;x+=5){
+            page.drawCircle({x,y:dotY,size:.35,color:PDFLib.rgb(.25,.25,.25)});
+          }
+          const annots=page.node.Annots()?.asArray?.()||[];
+          for(const ref of annots){
+            const dict=pdfLibDoc.context.lookup(ref),rect=dict?.get?.(PDFLib.PDFName.of('Rect'));
+            const values=pdfLibDoc.context.lookup(rect)?.asArray?.().map(value=>value.asNumber?.());
+            if(!values||values.length!==4||Math.abs(values[0]-row.bounds.x)>.5||Math.abs(values[1]-row.bounds.y)>.5||Math.abs(values[2]-row.bounds.x-row.bounds.width)>.5)continue;
+            dict.set(PDFLib.PDFName.of('Rect'),pdfLibDoc.context.obj([row.bounds.x,row.bounds.y,Math.max(row.bounds.x+1,Math.min(pageNumberLeft-8,geometry.right)),row.bounds.y+row.bounds.height]));
+            break;
+          }
+        }
+      }
+
       // 处理合并记录
       let drawnMerges=0;
       for (const merge of editedMerges) {

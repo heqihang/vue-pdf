@@ -89,8 +89,23 @@ const createFixedPlainLayout = async (pageNum,id,text,sources,annotation) => {
         const previous=content.items.filter(other=>other.str?.trim()&&other!==item&&Math.abs(other.transform[5]-item.transform[5])<size*.15&&other.transform[4]+other.width<=item.transform[4]+.1).sort((a,b)=>b.transform[4]-a.transform[4])[0],prefix=previous?.str.trim();
         if(/^[\d.]+$/.test(prefix||'')&&text.startsWith(prefix)&&/^\s/.test(text.slice(prefix.length))&&item.transform[4]-previous.transform[4]-previous.width<=size*1.5)displayText=text.slice(prefix.length).trimStart();
       }
-      const fixed=layoutFixedPdfText(displayText,metric,size,leading,region.width,region.height,{singleLine,baselineOffset:singleLine?ascent:undefined});
-      return app.regionEditor.layout(id,displayText,metric,{id,item,text,...region,...fixed,alignment:region.alignment,fontWeight:weight,fontStyle,family,originalFontName:font?.name,color,fontStrokeWidthPt:appearance?.strokeWidth,fixedBounds:true});
+      const choice=singleLine&&/^[○◯□☐●■✓✔]/.test(displayText.trimStart());
+      const measureLayout = baselineOffset => layoutFixedPdfText(displayText,metric,size,leading,region.width,region.height,{singleLine,baselineOffset:singleLine?baselineOffset:undefined});
+      let fixed=measureLayout(ascent),choiceTopPadding=0;
+      if(choice){
+        // 只按实际显示的字形留边，避免字体全局高度和原框空白压到相邻选项。
+        const ink=metric.inkBoundsAtSize?.(fixed.lines[0]||displayText,size);
+        const measured=Number.isFinite(ink?.ascent)&&Number.isFinite(ink?.descent)&&ink.ascent+ink.descent>0;
+        const clearance=.45;
+        const baseline=region.top+ascent;
+        const top=Math.max(0,baseline-(measured?ink.ascent:ascent)-clearance);
+        const bottom=baseline+(measured?ink.descent:Math.max(0,fontHeight-ascent))+clearance;
+        choiceTopPadding=region.top-top;
+        region.top=top;
+        region.height=Math.max(1,bottom-top);
+        fixed=measureLayout(baseline-top);
+      }
+      return app.regionEditor.layout(id,displayText,metric,{id,item,text,...region,...fixed,choiceTopPadding,alignment:region.alignment,fontWeight:weight,fontStyle,family,originalFontName:font?.name,color,fontStrokeWidthPt:appearance?.strokeWidth,fixedBounds:true});
     };
 
 const getPlainReplacementLayouts = async pageNum => {
@@ -427,7 +442,7 @@ const applyPlainImportedText = (el, newText, replacementLayout) => {
       el.textContent = replacementLayout?.lines?.join('\n') ?? replacementLayout?.text ?? newText;
       removePlainTextCover(el);el.dataset.jsonLogicalText=newText;
       if (newText === el.dataset.jsonOriginalText && !replacementLayout) {
-        el.setAttribute('style', original.css);el.classList.remove('is-json-replaced');delete el.dataset.jsonSingleLine;app.markTextOverflow(el, null);return;
+        el.setAttribute('style', original.css);el.classList.remove('is-json-replaced');delete el.dataset.jsonSingleLine;delete el.dataset.choiceRow;app.markTextOverflow(el, null);return;
       }
       const size = replacementLayout?.fontSize ? replacementLayout.fontSize*app.getPageScale(Number(layer.closest(".page")?.dataset.pageNumber)) : original.size * layerRect.width, left = original.left * layerRect.width;
       const naturalLatin = newText !== el.dataset.jsonOriginalText && (newText.match(/[A-Za-z]/g) || []).length > (newText.match(/[\u3400-\u9fff]/g) || []).length;
@@ -444,6 +459,8 @@ const applyPlainImportedText = (el, newText, replacementLayout) => {
       const renderLeft = replacementLayout ? replacementLayout.x * scale : Math.max(0, Math.min(centered ? left + (original.width * layerRect.width - width) / 2 : left, Math.max(0, layerRect.width - width)));
       if (singleLine) el.dataset.jsonSingleLine = '1';
       else delete el.dataset.jsonSingleLine;
+      if(singleLine&&/^[○◯□☐●■✓✔]/.test(newText.trimStart()))el.dataset.choiceRow='1';
+      else delete el.dataset.choiceRow;
       const lineHeight = replacementLayout?.lineHeight ? replacementLayout.lineHeight * scale : size * (parseFloat(el.dataset.pdfFontAscent || '0.8') - parseFloat(el.dataset.pdfFontDescent || '-0.2'));
       el.classList.add('is-json-replaced');
       const color = replacementLayout?.color || 'rgb(0, 0, 0)';
@@ -451,9 +468,9 @@ const applyPlainImportedText = (el, newText, replacementLayout) => {
       else el.style['--replacement-text-color'] = color;
       Object.assign(el.style, {
         left: `${renderLeft}px`, top: `${top}px`, width: `${width}px`, height: `${replacementLayout?.fixedBounds ? replacementLayout.height*scale : Math.max(original.height * layerRect.height, (replacementLayout?.height || 0) * scale, lineHeight)}px`,
-        minWidth: '0', minHeight: '0', padding: '0', transform: 'none', background: 'transparent',
+        minWidth: '0', minHeight: '0', padding: `${Math.max(0,replacementLayout?.choiceTopPadding||0)*scale}px 0 0`, transform: 'none', background: 'transparent',
         fontFamily: family, fontWeight: '400', fontStyle: 'normal', fontStretch: 'normal', fontSynthesis: 'none', textDecoration: 'none', textShadow: 'none', textTransform: 'none', letterSpacing: `${(replacementLayout?.letterSpacing || 0)*scale}px`, wordSpacing: `${(replacementLayout?.wordSpacing || 0)*scale}px`, fontKerning: 'none', fontVariantLigatures: 'none',
-        fontSize: `${size}px`, lineHeight: `${lineHeight}px`, color, textAlign: replacementLayout?.alignment || 'left', whiteSpace: singleLine ? 'pre' : 'pre-wrap', overflowWrap: singleLine ? 'normal' : 'anywhere', wordBreak: 'normal'
+        fontSize: `${size}px`, lineHeight: `${Math.max(1,lineHeight+2*Math.min(0,replacementLayout?.choiceTopPadding||0)*scale)}px`, color, textAlign: replacementLayout?.alignment || 'left', whiteSpace: singleLine ? 'pre' : 'pre-wrap', overflowWrap: singleLine ? 'normal' : 'anywhere', wordBreak: 'normal'
       });
       if (!replacementLayout?.fixedBounds && !singleLine) el.style.height = `${Math.max(1, parseFloat(el.style.height), el.scrollHeight)}px`;
       app.markTextOverflow(el, replacementLayout);

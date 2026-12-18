@@ -1,3 +1,4 @@
+import { PDFRegionHit } from './pdf-region-hit.js';
 
 /** json 功能模块，通过实时app接口访问其他功能。 */
 export const PDFJson =Object.freeze({create:app=>{
@@ -479,6 +480,72 @@ const getAnnotationTextOwner = row => {
       return null;
     };
 
+const getDirectoryLinkGeometry = row => {
+      const number=row.pageNum,owner=getAnnotationTextOwner(row);
+      const annotationText=getAnnotationImportedText(row);
+      const text=annotationText!==row.text?annotationText:owner?.record
+        ? importedTexts.get(owner.id)??owner.record.mergedText
+        : app.joinMergedTextParts(row.sourceItems.map(({item,index})=>importedTexts.get(`p${number}-${index}`)??item.str));
+      const sourceChanged=text!==row.text;
+      if(!sourceChanged&&!app.fontSettings.enabled&&!row.sourceItems.some(({index})=>app.regionEditor.has(`p${number}-${index}`)))return null;
+      const layouts=app.plainReplacementLayoutCache.get(number)?.layouts;
+      const fixed=layouts?.get(row.id)||(row.sourceItems.length===1&&(layouts?.get(owner?.id)||layouts?.get(`p${number}-${row.sourceItems[0].index}`)));
+      let start=fixed?.x??row.bounds.x,contentWidth=fixed?.contentWidth;
+      if(!Number.isFinite(contentWidth)){
+        const item=row.dominantItem||row.sourceItems[0]?.item,size=Math.max(1,Math.abs(item?.transform?.[3]||12));
+        const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+        const font=app.getLoadedPdfFont(number,item?.fontName);
+        ctx.font=`${size}px ${app.getReplacementFontFamily(text,row.textStyle.fontFamily||'serif',font?.name||'',font)}`;
+        contentWidth=ctx.measureText(text).width;
+      }
+      return {text,start,right:start+contentWidth,originalRight:row.bounds.x+row.bounds.width};
+    };
+
+const getDirectoryLeaderEdits = async pageNum => {
+      const rows=await getPageAnnotationTexts(pageNum);
+      if(rows.length<2)return [];
+      const content=await app.getPageTextContent(pageNum),items=content.items.filter(item=>item.str?.trim());
+      const page=await app.pdfDoc.getPage(pageNum),width=page.view[2]-page.view[0];
+      return rows.flatMap(row=>{
+        const geometry=getDirectoryLinkGeometry(row),first=row.sourceItems[0]?.item;
+        if(!geometry||!first||row.bounds.x>width*.5)return [];
+        const number=items.find(item=>/^\d{1,5}$/.test(item.str.trim())&&item.transform[4]>width*.7
+          &&Math.abs(item.transform[5]-first.transform[5])<Math.abs(first.transform[3]||12)*.45);
+        if(!number)return [];
+        const leaderEnd=number.transform[4]-27;
+        if(leaderEnd<=row.bounds.x+row.bounds.width+4)return [];
+        return [{row,geometry,leaderEnd,pageNumberLeft:number.transform[4],dotY:row.bounds.y+row.bounds.height*.29}];
+      });
+    };
+
+const fitAnnotationLinkToText = (section, pageDiv, row, label) => {
+      const anchor=section.querySelector('a');
+      if(!anchor)return;
+      const spans=label?[label]:row.sourceItems.map(({index})=>
+        pageDiv.querySelector(`.textLayer [data-source-index="${index}"]:not([data-element-alias-hidden])`)).filter(Boolean);
+      const boxes=spans.flatMap(span=>{
+        const range=document.createRange();
+        range.selectNodeContents(span);
+        const bounds=PDFRegionHit.rect(span,window.getComputedStyle(span));
+        return [...range.getClientRects()].map(rect=>({
+          left:Math.max(rect.left,bounds.left),right:Math.min(rect.right,bounds.right),
+          top:Math.max(rect.top,bounds.top),bottom:Math.min(rect.bottom,bounds.bottom)
+        })).filter(rect=>rect.right>rect.left&&rect.bottom>rect.top);
+      });
+      section.style.pointerEvents='none';
+      Object.assign(anchor.style,{pointerEvents:'none',cursor:'default',inset:'0',width:'100%',height:'100%'});
+      anchor.querySelectorAll('[data-link-hit]').forEach(hit=>hit.remove());
+      const origin=section.getBoundingClientRect();
+      for(const box of boxes){
+        const hit=document.createElement('span');
+        hit.dataset.linkHit='1';
+        Object.assign(hit.style,{position:'absolute',pointerEvents:'auto',cursor:'pointer',
+          left:`${box.left-origin.left}px`,top:`${box.top-origin.top}px`,
+          width:`${box.right-box.left}px`,height:`${box.bottom-box.top}px`});
+        anchor.appendChild(hit);
+      }
+    };
+
 const applyAnnotationImportedTexts = pageNum => {
       let changed = 0;
       app.forEachPageDiv(pageNum, pageDiv => {
@@ -487,10 +554,18 @@ const applyAnnotationImportedTexts = pageNum => {
         for (const row of rows) {
           const section = [...pageDiv.querySelectorAll('[data-annotation-id]')].find(el => el.getAttribute('data-annotation-id') === row.annotationId);
           if (!section) continue;
+          const directoryGeometry=getDirectoryLinkGeometry(row);
+          if(directoryGeometry){
+            const scale=app.getPageScale(number),maxWidth=(pageDiv.clientWidth/scale-row.bounds.x-8);
+            section.style.width=`${Math.max(1,Math.min(maxWidth,directoryGeometry.right-row.bounds.x))*scale}px`;
+            section.querySelector('a')?.style.setProperty('width','100%');
+          }else if(section.dataset.dynamicTextLink==='1')section.style.removeProperty('width');
+          if(directoryGeometry)section.dataset.dynamicTextLink='1';else delete section.dataset.dynamicTextLink;
           const newText = getAnnotationImportedText(row);
           let label = section.querySelector('.element-json-replacement');
           if (newText === row.text || getAnnotationTextOwner(row)) {
             label?.remove();
+            fitAnnotationLinkToText(section,pageDiv,row,null);
             continue;
           }
           row.sourceItems.forEach(({index}) => coveredSources.add(index));
@@ -531,6 +606,7 @@ const applyAnnotationImportedTexts = pageNum => {
             lineHeight:fixed?`${fixed.lineHeight*scale}px`:'1.15',textAlign:fixed?.alignment||'left'
           });
           label.style.height = `${fixed?fixed.height*scale:rect.height}px`;
+          fitAnnotationLinkToText(section,pageDiv,row,label);
         }
         const layer = pageDiv.querySelector('.textLayer');
         for (const el of layer?.querySelectorAll('[data-id]') || []) {
@@ -700,6 +776,7 @@ get isPlainContentElement(){return isPlainContentElement;},
 get getPageAnnotationTexts(){return getPageAnnotationTexts;},
 get getAnnotationImportedText(){return getAnnotationImportedText;},
 get getAnnotationTextOwner(){return getAnnotationTextOwner;},
+get getDirectoryLeaderEdits(){return getDirectoryLeaderEdits;},
 get applyAnnotationImportedTexts(){return applyAnnotationImportedTexts;},
 get assignContentDataIds(){return assignContentDataIds;},
 get reconcilePageSourceDataIds(){return reconcilePageSourceDataIds;},

@@ -17,16 +17,18 @@ test('预览展示数量、页码、原因并安全显示文本；定位高亮�
   const result=f.api.confirm({reports:f.reports,count:1,groups:1})
   assert.match(f.dialog.querySelector('[data-summary]').textContent,/1 个目标区域.*1 页/)
   assert.match(f.dialog.textContent,/整组未替换/);assert.equal(f.dialog.querySelector('img'),null)
-  f.dialog.querySelector('details button').click();for(let i=0;i<100&&!f.dialog.querySelector('.batch-review-highlight');i++)await new Promise(r=>setTimeout(r,5))
+  f.dialog.querySelector('[data-jump-page]').click();for(let i=0;i<100&&!f.dialog.querySelector('.batch-review-highlight');i++)await new Promise(r=>setTimeout(r,5))
   assert.equal(f.dialog.querySelectorAll('.batch-review-highlight').length,1)
   f.dialog.querySelector('[data-cancel]').click();assert.equal(await result,false)
   assert.equal(f.dialog.querySelectorAll('.batch-review-highlight').length,0)
  }finally{await f.window.happyDOM.close()}
 })
-test('无目标时禁用确认；Esc关闭；有目标时只在确认后返回提交许可',async()=>{
+test('无目标时点击全部应用只显示提示；Esc关闭；有目标时只在确认后返回提交许可',async()=>{
  const f=fixture();try{
   let result=f.api.confirm({reports:f.reports.slice(1),count:0})
-  assert.equal(f.dialog.querySelector('[data-confirm]').disabled,true)
+  f.dialog.querySelector('[data-confirm]').click()
+  assert.equal(f.dialog.querySelector('[data-message]').textContent,'没有剩余目标区域可应用。')
+  assert.equal(f.dialog.open,true)
   f.dialog.dispatchEvent(new f.window.Event('cancel',{cancelable:true}));assert.equal(await result,false)
   result=f.api.confirm({reports:f.reports,count:1});f.dialog.querySelector('[data-confirm]').click();assert.equal(await result,true)
  }finally{await f.window.happyDOM.close()}
@@ -40,14 +42,14 @@ test('定位第一个真实目标而不是页面中心；只有视野内目标�
   element.scrollIntoView=options=>{assert.equal(options.block,'center');top=100;scrolled++}
   page.scrollIntoView=()=>pageScrolled++
   const result=f.api.confirm({reports:f.reports,count:1})
-  f.dialog.querySelector('details button').click()
+  f.dialog.querySelector('[data-next]').click()
   for(let i=0;i<100&&!f.dialog.querySelector('.batch-review-highlight');i++)await new Promise(r=>setTimeout(r,5))
   assert.equal(scrolled,1);assert.equal(pageScrolled,0)
   const marker=f.dialog.querySelector('.batch-review-highlight')
   top=110;f.window.dispatchEvent(new f.window.Event('scroll'));await new Promise(r=>setTimeout(r,30))
   assert.equal(f.dialog.querySelector('.batch-review-highlight'),marker,'scrolling reuses the existing highlight node')
-  assert.equal(marker.style.top,'110px')
-  assert.match(f.dialog.querySelector('[data-message]').textContent,/当前可见并已高亮 1 \/ 1/)
+  assert.equal(marker.style.top,'108px')
+  assert.equal(f.dialog.querySelector('[data-message]').textContent,'')
   f.dialog.querySelector('.batch-review-list').dispatchEvent(new f.window.Event('scroll',{bubbles:true}))
   assert.equal(f.dialog.querySelectorAll('.batch-review-highlight').length,1)
   top=1500;f.window.dispatchEvent(new f.window.Event('scroll'));await new Promise(r=>setTimeout(r,30))

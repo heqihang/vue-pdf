@@ -163,7 +163,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return state;
     };
     const expand=state=>Object.assign({...state},Object.fromEntries(keys.map(key=>[key,JSON.parse(state[key])])));
-    const begin=label=>{
+    const begin=(label,{recordUnchanged=false}={})=>{
       // A smart-merge run owns all of its internal paragraph merges.
       if(active||replaying||!app.pdfDoc)return ()=>{};
       sealGeometry();
@@ -176,7 +176,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         try{
           if(!commit||doc!==app.pdfDoc)return;
           const after=captureHistory();
-          if(keys.every(key=>before[key]===after[key]))return;
+          if(!recordUnchanged&&keys.every(key=>before[key]===after[key]))return;
           past.push({before,after,label});future.length=0;
         }finally{active=null;settle();updateHistory();}
       };

@@ -1,12 +1,14 @@
+import { PDFRegionHit } from './pdf-region-hit.js';
 /** 批量操作预览不写入排版数据；只有确认后才允许提交。 */
 export const PDFBatchPreview=Object.freeze({create:app=>{
   const {document,window}=app.scope||{document:globalThis.document,window:globalThis.window};
   const dialog=document.createElement('dialog');dialog.className='pdf-batch-review';dialog.setAttribute('aria-labelledby','batchReviewTitle');
-  dialog.innerHTML='<section class="batch-review-panel"><header><h2 id="batchReviewTitle">批量应用预览</h2><button type="button" data-cancel aria-label="关闭预览">×</button></header><p data-summary></p><p class="batch-review-note">当前仅预览，尚未修改。确认后同步字号、行间距、位置及尺寸，保留各区域文字；整组未替换的区域会跳过。</p><div class="batch-review-list" tabindex="0" aria-label="匹配页面及排除原因"></div><p data-message role="status" aria-live="polite"></p><footer><button type="button" data-cancel>取消</button><button type="button" data-confirm>确认应用</button></footer></section><div class="batch-review-highlights" aria-hidden="true"></div>';
+  dialog.innerHTML='<section class="batch-review-panel"><header><h2 id="batchReviewTitle">批量应用预览</h2><button type="button" data-cancel aria-label="关闭预览">×</button></header><p data-summary></p><p class="batch-review-note">当前仅预览，尚未修改。确认后同步字号、行间距、位置及尺寸，保留各区域文字；整组未替换的区域会跳过。</p><div class="batch-review-list" tabindex="0" aria-label="匹配页面及排除原因"></div><div class="batch-review-nav" aria-label="定位匹配页面"><button type="button" data-prev>上一个</button><button type="button" data-next>下一个</button></div><p data-message role="status" aria-live="polite"></p><footer><button type="button" data-cancel>取消</button><button type="button" data-confirm>全部应用</button></footer></section><div class="batch-review-highlights" aria-hidden="true"></div>';
   document.body.append(dialog);
   const list=dialog.querySelector('.batch-review-list'),message=dialog.querySelector('[data-message]'),confirm=dialog.querySelector('[data-confirm]'),highlights=dialog.querySelector('.batch-review-highlights');
   let pending=null,epoch=0,located=null,paintFrame=null;
   const markers=new Map();
+  const clearLocatedRow=()=>list.querySelector('[data-located="true"]')?.removeAttribute('data-located');
   const clearHighlights=()=>{markers.clear();highlights.replaceChildren();};
   const frame=()=>new Promise(resolve=>window.requestAnimationFrame(resolve));
   const targets=(page,ids)=>{
@@ -14,7 +16,7 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
     const result=[];
     for(const element of page.querySelectorAll('[data-id]')){
       const id=element.dataset.id.replace(/-replacement$/,'');if(!wanted.has(id)||seen.has(id))continue;
-      const rect=element.getBoundingClientRect(),css=window.getComputedStyle(element);
+      const css=window.getComputedStyle(element),rect=PDFRegionHit.rect(element,css);
       if(!rect.width||!rect.height||css.display==='none'||css.visibility==='hidden'||css.opacity==='0')continue;
       seen.add(id);result.push({id,element,rect});
     }
@@ -33,20 +35,33 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
       if(!marker){marker=document.createElement('div');marker.className='batch-review-highlight';markers.set(id,marker);highlights.append(marker);}
       for(const [key,value]of Object.entries({left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px'}))if(marker.style[key]!==value)marker.style[key]=value;
     }
-    const text=report.ids.length?`第 ${report.pageNum} 页：当前可见并已高亮 ${visible.length} / ${report.ids.length} 个目标区域。${visible.length?'':'目标不在当前视野内，请重新定位。'}`:`第 ${report.pageNum} 页没有可应用区域，请查看排除原因。`;
-    if(message.textContent!==text)message.textContent=text;
   };
   const schedulePaint=()=>{
     if(!pending||!located||paintFrame!==null)return;
     paintFrame=window.requestAnimationFrame(()=>{paintFrame=null;paint();});
   };
-  const finish=accepted=>{
+  const finish=(accepted,error)=>{
     if(!pending)return;
-    const state=pending;pending=null;located=null;epoch++;if(paintFrame!==null){window.cancelAnimationFrame(paintFrame);paintFrame=null;}clearHighlights();
-    if(dialog.open)dialog.close();state.resolve(accepted);
+    const state=pending;pending=null;located=null;clearLocatedRow();epoch++;if(paintFrame!==null){window.cancelAnimationFrame(paintFrame);paintFrame=null;}clearHighlights();
+    if(dialog.open)dialog.close();if(error)state.reject(error);else state.resolve(accepted);
   };
-  const locate=async report=>{
-    const state=pending,token=++epoch;located=null;clearHighlights();confirm.disabled=true;message.textContent=`正在定位第 ${report.pageNum} 页…`;
+  const previous=dialog.querySelector('[data-prev]'),next=dialog.querySelector('[data-next]');
+  let destinations=[],navigationIndex=-1;
+  const navigate=direction=>{
+    if(!pending||pending.applying)return;
+    const count=destinations.length;
+    if(!count){message.textContent='暂无可定位的匹配页面。';return;}
+    const index=navigationIndex<0?0:(navigationIndex+direction+count)%count;
+    const target=destinations[index];
+    if(target)void locate(target.report,target.details);
+  };
+  previous.addEventListener('click',()=>navigate(-1));
+  next.addEventListener('click',()=>navigate(1));
+  const locate=async (report,details)=>{
+    if(!pending||pending.applying)return;
+    navigationIndex=destinations.findIndex(target=>target.details===details);
+    details.scrollIntoView?.({block:'nearest',inline:'nearest'});
+    const state=pending,token=++epoch;located=null;clearLocatedRow();clearHighlights();message.textContent=`正在定位第 ${report.pageNum} 页…`;
     try{
       app.pdfViewer.currentPageNumber=report.pageNum;
       const layer=await app.smartMerge.ensurePageTextLayer(report.pageNum);
@@ -59,33 +74,68 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
       (elements[0]?.element||page).scrollIntoView({block:elements.length?'center':'start',inline:'nearest',behavior:'instant'});
       await app.yieldPdfUi();await frame();await frame();
       if(pending!==state||epoch!==token||state.doc!==app.pdfDoc)return;
-      located={page,report};paint();
+      located={page,report};details.dataset.located='true';message.textContent='';paint();
     }catch(error){if(pending===state&&epoch===token)message.textContent=`无法定位第 ${report.pageNum} 页：${error.message}`;}
-    finally{if(pending===state&&epoch===token)confirm.disabled=!state.count;}
   };
-  dialog.querySelectorAll('[data-cancel]').forEach(button=>button.addEventListener('click',()=>finish(false)));
-  confirm.addEventListener('click',()=>{if(!confirm.disabled)finish(true);});
-  dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});
+  dialog.querySelectorAll('[data-cancel]').forEach(button=>button.addEventListener('click',()=>{if(!pending?.applying)finish(false);}));
+  confirm.addEventListener('click',()=>{
+    if(!pending||pending.applying)return;
+    if(!pending.count){message.textContent='没有剩余目标区域可应用。';return;}
+    finish(true);
+  });
+  dialog.addEventListener('cancel',event=>{event.preventDefault();if(!pending?.applying)finish(false);});
+  dialog.addEventListener('keydown',event=>{
+    if(event.key!=='Escape')return;
+    event.preventDefault();event.stopPropagation();
+    if(!pending?.applying)finish(false);
+  });
   dialog.addEventListener('close',()=>{if(!dialog.open)finish(false);});
   // 页面滚动、缩放或文本层重绘后同步高亮；预览列表自身滚动不影响 PDF 高亮。
   window.addEventListener('scroll',event=>{if(!event.target?.nodeType||!dialog.contains(event.target))schedulePaint();},true);
   window.addEventListener('resize',schedulePaint);
   app.eventBus?.on('textlayerrendered',schedulePaint);app.eventBus?.on('pagerendered',schedulePaint);
-  return Object.freeze({get open(){return dialog.open;},cancel:()=>finish(false),confirm({reports,count,groups=0}){
-    finish(false);list.replaceChildren();clearHighlights();message.textContent='可点击“定位”查看页面中的目标区域。';
+  return Object.freeze({get open(){return dialog.open;},cancel:()=>finish(false),confirm({reports,count,groups=0,sourcePage,onApplyPage}){
+    finish(false);destinations=[];navigationIndex=-1;list.replaceChildren();clearHighlights();message.textContent='';
     const affected=reports.filter(row=>row.ids.length);
     dialog.querySelector('[data-summary]').textContent=`找到 ${count} 个目标区域${groups?`（${groups} 个组合）`:''}，涉及 ${affected.length} 页。`;
     for(const report of reports){
-      const details=document.createElement('details'),summary=document.createElement('summary');
-      summary.textContent=`第 ${report.pageNum} 页 · ${report.ids.length} 个目标区域${report.skipped?` · ${report.skipped} 个原文组合已跳过`:''}`;
-      details.append(summary);details.open=!!report.ids.length||reports.length===1;
-      if(report.ids.length){const text=document.createElement('p');text.textContent=report.texts.slice(0,3).map(text=>String(text).slice(0,65)).join(' / ');details.append(text);}
-      const reasons=document.createElement('ul');
-      for(const issue of report.issues){const li=document.createElement('li');li.textContent=issue;reasons.append(li);}details.append(reasons);
-      if(report.pageNum>0){const button=document.createElement('button');button.type='button';button.textContent='定位此页';button.addEventListener('click',()=>void locate(report));details.append(button);}
+      if(report.pageNum===sourcePage)continue;
+      const details=document.createElement('div'),actionable=report.pageNum>0&&report.ids.length>0;
+      details.className='batch-review-row';
+      const summary=document.createElement(actionable?'button':'span');
+      if(actionable){summary.type='button';summary.dataset.jumpPage='';}
+      summary.textContent=`第 ${report.pageNum} 页 · ${report.ids.length} 个目标区域`;
+      details.append(summary);
+      if(actionable){
+        destinations.push({report,details});
+        details.addEventListener('click',event=>{
+          if(!event.target.closest('[data-apply-page]'))void locate(report,details);
+        });
+        const apply=document.createElement('button');apply.type='button';apply.textContent='应用此页';
+        
+        apply.dataset.applyPage='';
+        apply.addEventListener('click',async()=>{
+          const state=pending;
+          if(!state||state.applying||apply.disabled)return;
+          state.applying=true;epoch++;
+          const controls=[...dialog.querySelectorAll('button:not(:disabled):not([data-prev]):not([data-next]):not([data-confirm])')];
+          controls.forEach(control=>control.disabled=true);
+          message.textContent=`正在应用第 ${report.pageNum} 页…`;
+          try{await onApplyPage(report.pageNum);}
+          catch(error){if(pending===state)finish(false,error);return;}
+          if(pending!==state)return;
+          state.applying=false;
+          if(details.dataset.applied!=='true'){
+            state.count-=report.ids.length;details.dataset.applied='true';summary.textContent+=' · 已应用';
+          }
+          controls.forEach(control=>control.disabled=false);
+          schedulePaint();
+          message.textContent=`第 ${report.pageNum} 页已应用，剩余 ${state.count} 个目标区域。`;
+        });details.append(apply);
+      }
       list.append(details);
     }
-    confirm.disabled=!count;dialog.showModal();
-    return new Promise(resolve=>{pending={resolve,doc:app.pdfDoc,count};dialog.querySelector('[data-cancel]').focus();});
+    dialog.show();
+    return new Promise((resolve,reject)=>{pending={resolve,reject,doc:app.pdfDoc,count};dialog.querySelector('[data-cancel]').focus();});
   }});
 }});

@@ -10,9 +10,13 @@ export const PDFRegionHit=Object.freeze({
     const custom=element.dataset.regionCustom==='1';
     const left=custom?0:length(css.getPropertyValue('--span-boundary-left'),w,0),width=custom?w:length(css.getPropertyValue('--span-boundary-width'),w,w);
     const originX=raw.left-Math.min(0,a*w,c*h,a*w+c*h),originY=raw.top-Math.min(0,b*w,d*h,b*w+d*h);
-    const points=[[left,-2],[left+width,-2],[left,h],[left+width,h]].map(([x,y])=>({x:originX+a*x+c*y,y:originY+b*x+d*y}));
+    const top=length(css.getPropertyValue('--span-boundary-top'),h,-2);
+    const points=[[left,top],[left+width,top],[left,h],[left+width,h]].map(([x,y])=>({x:originX+a*x+c*y,y:originY+b*x+d*y}));
     const x0=Math.min(...points.map(p=>p.x)),x1=Math.max(...points.map(p=>p.x)),y0=Math.min(...points.map(p=>p.y)),y1=Math.max(...points.map(p=>p.y));
     return {left:x0,right:x1,top:y0,bottom:y1,width:x1-x0,height:y1-y0};
+  },
+  contains(rect,x,y){
+    return rect.width>0&&rect.height>0&&x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom;
   },
   intersects(rect,box){
     const width=Math.min(rect.right,box.right)-Math.max(rect.left,box.left),height=Math.min(rect.bottom,box.bottom)-Math.max(rect.top,box.top);

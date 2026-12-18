@@ -2,29 +2,19 @@
 
 技术栈：Vue 3（Composition API / script setup）、Vite、axios、pnpm。
 
-## 启动
+## 启动与构建
 
-使用 Node.js 22.12.0 和 pnpm 10.20.0，然后在项目根目录运行：
-
-```sh
-# 如需安装指定的 pnpm 版本，先执行：
-npm install -g pnpm@10.20.0
-
-pnpm install --frozen-lockfile
-pnpm dev
-```
-
-打开终端显示的地址，默认 http://127.0.0.1:5173 。不要直接双击 index.html。
+本包附带 node_modules，面向 Windows x64 和 Linux x64（glibc）。
+用已有的 Node.js 24 LTS（项目最低要求 22.13），完整解压，在项目根目录直接运行：
 
 ```sh
-pnpm test      # 生命周期和资源完整性检查
-pnpm build     # 构建到 dist/
-pnpm preview   # 本地预览构建结果
+npm run build
 ```
 
-部署时将 dist/ 整个目录交给静态服务器；支持子目录部署（Vite base 为 ./）。
-PDF worker、CMap、标准字体由 predev/prebuild 自动从 pdfjs-dist 复制到 public/pdfjs/。
-自带字库位于 public/fonts/，请完整保留。依赖版本由 pnpm-lock.yaml 固定。
+已有 pnpm 时也可以运行 `pnpm build`。两种方式均无需安装项目依赖。
+构建产物位于 docs/；部署到静态服务器的 /vue-pdf/ 路径。
+`npm run dev` 启动开发服务器，`npm test` 单独运行测试。
+PDF worker、CMap 和标准字体由启动及构建脚本准备；请保留 public/fonts/。
 
 ## 目录
 
@@ -85,7 +75,7 @@ axios 用于同源加载字体资源。PDF、导入 JSON 和页面保存文件�
 
 ## Node.js 22.12.0 兼容性
 
-packageManager 已改为 pnpm@10.20.0，避免 pnpm 11 对 Node.js >=22.13 的要求。
+packageManager 已改为 pnpm@11.25.0，避免 pnpm 11 对 Node.js >=22.13 的要求。
 Rollup 固定为 4.52.4，锁文件同步更新，避免间接依赖随安装漂移到更高的 Node.js 要求。
 保留 Vue、Vite、axios 和 PDF 功能模块；不需要升级现有 Node.js。
 

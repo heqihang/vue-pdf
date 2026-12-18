@@ -260,7 +260,6 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const element=app.regionEditor.find(event);
       setRegionPointer(element?event.target:null);
       if(element)show(element,event).catch(console.warn);
-      else if(current?.element.isConnected&&actionAt(current,event))show(current.element,event).catch(console.warn);
       else hide();
     },true);
     document.addEventListener('pointerleave',()=>{if(!drag)hide();});

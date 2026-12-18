@@ -1,8 +1,13 @@
 packages:
   - '.'
-onlyBuiltDependencies:
-  - esbuild
-ignoredBuiltDependencies:
-  - canvas
+allowBuilds:
+  esbuild: true
+  canvas: false
 overrides:
   rollup: 4.52.4
+nodeLinker: hoisted
+supportedArchitectures:
+  os: [linux, win32]
+  cpu: [x64]
+  libc: [glibc]
+verifyDepsBeforeRun: false

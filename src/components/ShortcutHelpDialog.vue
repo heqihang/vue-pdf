@@ -37,6 +37,8 @@ watch(() => props.open, async open => {
                 <tr><td><kbd>空格</kbd></td><td>选中当前页第一个框</td></tr>
                 <tr><td><kbd>Tab</kbd></td><td>选中下一个框，可跨页</td></tr>
                 <tr><td><kbd>Shift</kbd> + <kbd>Tab</kbd></td><td>选中上一个框，可跨页</td></tr>
+                <tr><td><kbd>[</kbd></td><td>选中红框后，跳到上一个红框，可跨页</td></tr>
+                <tr><td><kbd>]</kbd></td><td>选中红框后，跳到下一个红框，可跨页</td></tr>
                 <tr><td><kbd>Enter</kbd></td><td>打开选中框的字号、行间距设置</td></tr>
                 <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>移动选中框（多选时整体移动），每次 1px</td></tr>
                 <tr><td><kbd>Shift</kbd> + 方向键</td><td>移动选中框（多选时整体移动），每次 10px</td></tr>
