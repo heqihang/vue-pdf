@@ -139,6 +139,7 @@ const buildJsonSegmentsForPage = async (pageNum,{replacementState=false,onlyRepl
     };
 
 app.exportJsonBtn.addEventListener('click', async () => {
+      if(app.exportedPdf)return;
       if(app.mergeApi.unmergeLocked||app.jsonFileInput.dataset.importing){app.setStatus('JSON 导入期间及导入后不能导出 JSON。');return;}
       if (!app.pdfDoc) {
         app.setStatus('⚠️ 请先加载 PDF 文件');
@@ -266,6 +267,7 @@ const applyImportedTexts = (pageNum,options={}) => {
     };
 
 app.importJsonBtn.addEventListener('click', () => {
+      if(app.exportedPdf)return;
       if (!app.pdfDoc) {
         app.setStatus('⚠️ 请先加载 PDF 文件');
         return;
@@ -274,6 +276,7 @@ app.importJsonBtn.addEventListener('click', () => {
     });
 
 app.jsonFileInput.addEventListener('change', async e => {
+      if(app.exportedPdf){e.target.value='';return;}
       const file = e.target.files?.[0];
       if (!file) return;
       const error = app.validateFileSize(file);

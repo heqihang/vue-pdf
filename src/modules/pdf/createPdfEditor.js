@@ -141,8 +141,15 @@ const validateFileSize = file => file.size > MAX_FILE_SIZE
       : null;
 
 const updateImportJsonBtn = () => {
-      importJsonBtn.disabled = false;
-      importJsonBtn.title = '导入JSON';
+      importJsonBtn.disabled = exportedPdf;
+      importJsonBtn.title = exportedPdf ? '此 PDF 已导出，不能导入 JSON' : '导入JSON';
+      downloadBtn.disabled = exportedPdf;
+      downloadBtn.title = exportedPdf ? '此 PDF 已导出，不能再次导出 PDF' : '导出PDF';
+      const saveButton=byId('saveMergeBtn');
+      if(saveButton){
+        saveButton.disabled=exportedPdf||!!sessionApi?.busy;
+        saveButton.title=exportedPdf?'此 PDF 已导出，不能保存编辑进度':'保存页面';
+      }
     };
 
 const getPageScale = pageNum => {
@@ -362,6 +369,7 @@ const loadPdf = async (buffer, name, requestId, {quiet=false}={}) => {
         }
         exportedPdf = /^PDF Viewer$/i.test(metadata?.info?.Producer?.trim()||'');
         mergeApi.smartMerge.profile = detectedProfile;
+        updateImportJsonBtn();
         mergeApi.updateUnmergeBtn();
 
         // 必须先监听 pagesinit，再交给 PDFViewer 加载文档，避免漏掉初始化事件。

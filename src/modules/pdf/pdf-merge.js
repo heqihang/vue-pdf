@@ -118,9 +118,9 @@ const updateUnmergeBtn = () => {
       }
       app.spanBoundariesBtn.disabled=false;
       app.spanBoundariesBtn.title=app.viewerContainer.classList.contains('show-span-boundaries')?'只读预览，隐藏全部边框':'显示蓝色、绿色和红色边框';
-      app.exportJsonBtn.disabled=unmergeLocked;
-      app.exportJsonBtn.title=unmergeLocked?'已导入 JSON，不能导出 JSON':'导出JSON';
       const exported=!!app.exportedPdf;
+      app.exportJsonBtn.disabled=unmergeLocked||exported;
+      app.exportJsonBtn.title=exported?'此 PDF 已导出，不能导出 JSON':unmergeLocked?'已导入 JSON，不能导出 JSON':'导出JSON';
       const exportHint='此 PDF 已导出；请打开原始 PDF 或恢复合并进度后继续合并';
       app.mergeBtn.disabled=unmergeLocked||exported;
       app.mergeBtn.title=exported?exportHint:unmergeLocked?'已导入 JSON，不能合并':'合并模式';

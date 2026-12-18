@@ -146,7 +146,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       updateHistory();
     };
     const idle=()=>{
-      if(busy||active||app.loadingOverlay?.classList.contains('show')||app.smartMerge.running||app.jsonFileInput.dataset.importing||app.regionEditor.editing||app.regionResize.dragging||app.mergeSelecting||app.downloadBtn.disabled)throw new Error('当前操作尚未完成，请完成后再保存或恢复。');
+      if(busy||active||app.loadingOverlay?.classList.contains('show')||app.smartMerge.running||app.jsonFileInput.dataset.importing||app.regionEditor.editing||app.regionResize.dragging||app.mergeSelecting||(app.downloadBtn.disabled&&!app.exportedPdf))throw new Error('当前操作尚未完成，请完成后再保存或恢复。');
     };
     const capture=(clone=true)=>{
       if(!app.pdfDoc||!app.pdfBuffer)throw new Error('请先上传 PDF 文件。');
@@ -314,7 +314,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }finally{
         if(modal&&dialog.open)dialog.close();
         for(const node of frozen)node.removeAttribute('inert');
-        busy=false;saveButton.disabled=restoreButton.disabled=false;updateHistory();
+        busy=false;saveButton.disabled=!!app.exportedPdf;restoreButton.disabled=false;updateHistory();
       }
     };
     const settleEdits=async()=>{
@@ -324,7 +324,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(doc!==app.pdfDoc)throw new Error('PDF 已切换，请在新文件加载完成后重试。');
     };
     const save=async()=>{
+      if(app.exportedPdf)return;
       await settleEdits();
+      if(app.exportedPdf)return;
       return run(async()=>{
       await app.yieldPdfUi();const blob=encode(capture(),app.pdfBuffer),url=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=url;link.download=`${app.currentFileName.replace(/\.pdf$/i,'')||'document'}_合并进度.pdfmerge`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);

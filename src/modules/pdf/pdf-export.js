@@ -444,6 +444,7 @@ const generateEditedPdf = async (options={}) => {
     };
 
 app.downloadBtn.addEventListener('click', async () => {
+      if(app.exportedPdf)return;
       if (!app.pdfDoc) {
         app.setStatus('⚠️ 请先加载 PDF 文件');
         return;
@@ -480,6 +481,7 @@ app.downloadBtn.addEventListener('click', async () => {
 
         // 内容未修改时也设置打开位置，避免继承原PDF指向后续页的打开动作。
         const doc=await app.loadEditablePdf();
+        doc.setProducer('PDF Viewer');
         setPdfOpenFirstPage(doc);
         const bytes=await doc.save({useObjectStreams:true});
         if(sourceDoc!==app.pdfDoc)return;
