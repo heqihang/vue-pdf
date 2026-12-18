@@ -120,11 +120,13 @@ const updateUnmergeBtn = () => {
       app.spanBoundariesBtn.title=app.viewerContainer.classList.contains('show-span-boundaries')?'只读预览，隐藏全部边框':'显示蓝色、绿色和红色边框';
       app.exportJsonBtn.disabled=unmergeLocked;
       app.exportJsonBtn.title=unmergeLocked?'已导入 JSON，不能导出 JSON':'导出JSON';
-      app.mergeBtn.disabled=unmergeLocked;
-      app.mergeBtn.title=unmergeLocked?'已导入 JSON，不能合并':'合并模式';
+      const exported=!!app.exportedPdf;
+      const exportHint='此 PDF 已导出；请打开原始 PDF 或恢复合并进度后继续合并';
+      app.mergeBtn.disabled=unmergeLocked||exported;
+      app.mergeBtn.title=exported?exportHint:unmergeLocked?'已导入 JSON，不能合并':'合并模式';
       const smartButton=app.byId('smartMergeBtn');
-      smartButton.disabled=unmergeLocked||!!smartMerge?.running;
-      smartButton.title=unmergeLocked?'已导入 JSON，不能智能合并':'智能合并';
+      smartButton.disabled=exported||unmergeLocked||!!smartMerge?.running;
+      smartButton.title=exported?exportHint:unmergeLocked?'已导入 JSON，不能智能合并':'智能合并';
       app.unmergeBtn.disabled = unmergeLocked || mergeRecords.length === 0;
       app.unmergeBtn.title = unmergeLocked ? '已导入 JSON，不能取消合并' : app.unmergeBtn.disabled ? '当前无合并区域' : '取消合并模式';
     };
@@ -364,6 +366,7 @@ const restoreSpanFromSaved = saved => {
     };
 
 const toggleMergeMode = () => {
+      if(app.exportedPdf)return;
       if(unmergeLocked||app.jsonFileInput.dataset.importing){app.setStatus(unmergeLocked?'已导入 JSON，不能合并。':'JSON 正在导入，请稍候。');return;}
       if (smartMerge.running) {
         app.setStatus('🤖 智能合并正在进行中，请稍候…');
@@ -1024,6 +1027,7 @@ const handleUnmergeClick = e => {
 app.viewerContainer.addEventListener('click', handleUnmergeClick, {capture: true});
 
 smartMerge = PDFSmartMerge.create({ scope,
+      get exportedPdf(){return app.exportedPdf;},
       get locked(){return unmergeLocked||!!app.jsonFileInput.dataset.importing;},
       get pdfDoc() {
         return app.pdfDoc;

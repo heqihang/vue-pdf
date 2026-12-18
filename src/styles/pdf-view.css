@@ -242,6 +242,11 @@
             outline:none;
         }
         .viewerContainer.show-span-boundaries .page [data-covered-required-star="1"]:not([data-text-overflow="1"])::after { border-color:transparent !important; }
+        .pdf-form-boundary { display:none; position:absolute; pointer-events:none; box-sizing:border-box; border:1px solid #2563eb; }
+        body[data-region-edit-ready="0"] .viewerContainer.show-span-boundaries:not(.merge-mode):not(.unmerge-mode) .pdf-form-boundary { display:block; }
+        body[data-region-edit-ready="0"] .viewerContainer.show-span-boundaries:not(.merge-mode):not(.unmerge-mode) .page [data-form-boundary-member="1"]:not([data-text-overflow="1"])::after { border-color:transparent; }
+        .pdf-form-boundary[data-form-paragraph="1"] { border-color:#059669; }
+        @media print { .pdf-form-boundary { display:none !important; } }
         .textLayer [data-choice-row="1"] { --span-boundary-top:0px; }
 
         .textLayer ::selection {

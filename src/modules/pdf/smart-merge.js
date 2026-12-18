@@ -101,6 +101,7 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
 
     // 点击"智能合并"按钮：弹出确认框
     smartMergeBtn.addEventListener('click', () => {
+      if(app.exportedPdf)return;
       if(app.locked){setStatus('JSON 导入期间及导入后不能智能合并。');return;}
       if (!app.pdfDoc) {
         setStatus('⚠️ 请先加载 PDF 文件');
@@ -1985,6 +1986,7 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
     const runSmartMerge = async (startPage, endPage) => {
       if(app.locked){setStatus('JSON 导入期间及导入后不能智能合并。');return;}
       if (smartMergeRunning) return;
+      if(!app.pdfDoc||app.exportedPdf)return;
       const finishHistory=app.beginHistory('智能合并');
       if (app.mergeMode) toggleMergeMode();
       if (app.unmergeMode) toggleUnmergeMode();
@@ -2161,7 +2163,7 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
         finishHistory?.();
         for(const resolve of idleWaiters)resolve();
         idleWaiters.clear();
-        smartMergeBtn.disabled = !!app.locked;
+        smartMergeBtn.disabled = !!(app.locked||app.exportedPdf);
         smartMergeConfirm.disabled = false;
         smartMergeCancel.disabled = false;
       }
@@ -2239,7 +2241,7 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
       smartMergeStartPage.value = '';
       smartMergeEndPage.value = '';
       smartMergeError.textContent = '';
-      smartMergeBtn.disabled = !!app.locked;
+      smartMergeBtn.disabled = !!(app.locked||app.exportedPdf);
       smartMergeConfirm.disabled = false;
       smartMergeCancel.disabled = false;
       smartMergeDocumentProfile = 'generic';

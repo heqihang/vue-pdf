@@ -77,6 +77,7 @@ const loadingOverlay = byId('loadingOverlay');
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
 let pdfDoc = null;
+let exportedPdf = false;
 
 let pdfViewer = null;
 
@@ -351,12 +352,17 @@ const loadPdf = async (buffer, name, requestId, {quiet=false}={}) => {
           return;
         }
         pdfDoc = loadedDoc;
-        const detectedProfile = await mergeApi.smartMerge.detectSmartMergeDocumentProfile(loadedDoc);
+        const [detectedProfile, metadata] = await Promise.all([
+          mergeApi.smartMerge.detectSmartMergeDocumentProfile(loadedDoc),
+          loadedDoc.getMetadata().catch(()=>null)
+        ]);
         if (requestId !== loadRequestId) {
           discardStaleLoad();
           return;
         }
+        exportedPdf = /^PDF Viewer$/i.test(metadata?.info?.Producer?.trim()||'');
         mergeApi.smartMerge.profile = detectedProfile;
+        mergeApi.updateUnmergeBtn();
 
         // 必须先监听 pagesinit，再交给 PDFViewer 加载文档，避免漏掉初始化事件。
         const activeBus = eventBus;
@@ -421,6 +427,7 @@ const reset = options => {
       const previousPdfDoc = pdfDoc;
       pdfLoadingTask = null;
       pdfDoc = null;
+      exportedPdf = false;
       fontSettingsApi.reset();regionResizeApi.reset();regionEditorApi.reset();
       destroyPdfResource(previousLoadingTask, previousPdfDoc);
       mergeApi.mergeSelecting = false;
@@ -719,6 +726,7 @@ get jsonFileInput(){return jsonFileInput;},
 get toolbarActions(){return toolbarActions;},
 get loadingOverlay(){return loadingOverlay;},
 get MAX_FILE_SIZE(){return MAX_FILE_SIZE;},
+get exportedPdf(){return exportedPdf;},
 get pdfDoc(){return pdfDoc;},set pdfDoc(value){pdfDoc=value;},
 get pdfViewer(){return pdfViewer;},set pdfViewer(value){pdfViewer=value;},
 get pdfLinkService(){return pdfLinkService;},set pdfLinkService(value){pdfLinkService=value;},

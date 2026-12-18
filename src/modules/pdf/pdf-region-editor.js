@@ -954,7 +954,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }).map(element=>({element,rect:element.getBoundingClientRect()}))
         .sort((a,b)=>a.rect.top-b.rect.top||a.rect.left-b.rect.left).map(item=>item.element);
     };
-    const selectByKey=async ({direction,redOnly})=>{
+    const redBoundaryMessage=direction=>direction>0?'没有下一个红框。':'没有上一个红框。';
+    const selectByKey=async ({direction,redOnly,boundaryFrom})=>{
       const doc=app.pdfDoc,epoch=navigationEpoch,fromId=selectedId;
       const valid=()=>doc===app.pdfDoc&&epoch===navigationEpoch&&fromId===selectedId&&canNavigate();
       await app.regionResize?.whenKeyboardSettled?.();
@@ -962,10 +963,16 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const currentPage=Math.max(1,Math.min(doc.numPages,app.pdfViewer.currentPageNumber||1));
       const start=direction&&fromId?Number(/^p(\d+)-/.exec(fromId)?.[1])||currentPage:currentPage;
       const step=direction||1;
+      let fullyScanned=true;
       for(let number=start;number>=1&&number<=doc.numPages;number+=step){
-        await app.smartMerge.ensurePageTextLayer(number);
+        const layer=await app.smartMerge.ensurePageTextLayer(number);
         if(!valid())return false;
         const page=app.pdfViewer.getPageView(number-1)?.div;
+        if(redOnly&&(!layer||!page)){
+          fullyScanned=false;
+          if(number===start)return true;
+          continue;
+        }
         if(page){
           if(redOnly)app.overflowApi.scan(page);
           const regions=pageRegions(page),found=direction&&number===start&&fromId?regions.findIndex(element=>regionId(element)===fromId):-1;
@@ -982,7 +989,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
         if(direction===0)break;
       }
-      if(redOnly){app.setStatus(direction>0?'没有下一个红框。':'没有上一个红框。');return true;}
+      if(redOnly)return fullyScanned&&boundaryFrom===fromId?{boundary:direction,fromId}:true;
       app.setStatus(direction===0?'当前页没有可选中的文字框。':fromId?(direction>0?'已选中最后一个框。':'已选中第一个框。'):'没有可选中的文字框。');
       return true;
     };
@@ -992,7 +999,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const epoch=navigationEpoch;
       try{
         while(epoch===navigationEpoch&&navigationQueue.length&&canNavigate()){
-          if(!await selectByKey(navigationQueue.shift())){if(epoch===navigationEpoch)navigationQueue.length=0;break;}
+          const result=await selectByKey(navigationQueue.shift());
+          if(!result){if(epoch===navigationEpoch)navigationQueue.length=0;break;}
+          if(result.boundary&&epoch===navigationEpoch&&!navigationQueue.length&&canNavigate()&&selectedId===result.fromId)
+            app.setStatus(redBoundaryMessage(result.boundary));
         }
       }catch(error){if(epoch===navigationEpoch){navigationQueue.length=0;app.setStatus(`无法切换文字框：${error.message}`);}}
       finally{
@@ -1022,7 +1032,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(redOnly&&(!selectedId||findRegion(selectedId,editable)?.dataset.textOverflow!=='1'))return;
       if(redOnly||event.key===' '||event.key==='Tab'){
         event.preventDefault();event.stopImmediatePropagation();
-        navigationQueue.push({direction:event.key===' '?0:event.shiftKey||event.key==='['?-1:1,redOnly});void navigate();return;
+        const status=app.statusEl?.textContent;
+        if(status===redBoundaryMessage(-1)||status===redBoundaryMessage(1))app.setStatus('');
+        navigationQueue.push({direction:event.key===' '?0:event.shiftKey||event.key==='['?-1:1,redOnly,
+          boundaryFrom:redOnly&&!event.repeat?selectedId:null});void navigate();return;
       }
       if(event.key!=='Enter')return;
       const element=event.target.closest?.(selector);
