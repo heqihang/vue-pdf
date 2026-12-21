@@ -5,6 +5,19 @@ export const PDFJson =Object.freeze({create:app=>{
 const scope = app.scope;
 const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame, MutationObserver } = scope;
 const pageAnnotationTextCache = new Map();
+const sourceFingerprints = new WeakMap();
+const getSourceFingerprint = doc => {
+  if (!sourceFingerprints.has(doc)) {
+    const bytes = app.pdfBuffer;
+    const fingerprint = (async () => {
+      if (!window.crypto?.subtle) throw new Error('无法验证 PDF 来源，请使用 HTTPS、localhost 或直接打开 HTML 文件。');
+      const digest = await window.crypto.subtle.digest('SHA-256', bytes || await doc.getData());
+      return 'sha256:' + Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    })().catch(error => { sourceFingerprints.delete(doc); throw error; });
+    sourceFingerprints.set(doc, fingerprint);
+  }
+  return sourceFingerprints.get(doc);
+};
 // 早期 JSON 把 PDF.js 的空白项也算入编号；仅在大量原文锚点确认后转换。
 // 新导出的 JSON 带明确编号版本，稀疏 JSON 和证据不足的旧文件仍严格按 data-id。
 const normalizeImportedSegments = async (segments, scheme) => {
@@ -162,7 +175,10 @@ app.exportJsonBtn.addEventListener('click', async () => {
         const outlineSegments = await app.outline.segments();
         if (app.pdfDoc !== sourceDoc) return;
         for (const entry of outlineSegments) segments.push(entry);
+        const sourcePdfFingerprint = await getSourceFingerprint(sourceDoc);
+        if (app.pdfDoc !== sourceDoc) return;
         const jsonData = {
+          sourcePdfFingerprint,
           fileName: app.currentFileName || 'document.pdf',
           canBeTranslated: true,
           idScheme: 'pdfjs-visible-index-v1',
@@ -319,6 +335,26 @@ app.jsonFileInput.addEventListener('change', async e => {
           if (app.pdfDoc!==sourceDoc||sequence !== jsonImportSequence) return;
           const data = JSON.parse(String(reader.result).replace(/^\uFEFF/, ''));
           const segments = Array.isArray(data) ? data : Array.isArray(data.segments) ? data.segments : Object.entries(data).filter(([id]) => /^p\d+-/.test(id)).map(([id, text]) => ({ id, text }));
+          if (Object.hasOwn(data, 'sourcePdfFingerprint')) {
+            const expected = data.sourcePdfFingerprint;
+            if (typeof expected !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(expected)) {
+              app.setStatus('❌ JSON 的 PDF 来源标识无效，未导入任何内容。');
+              return;
+            }
+            const actual = await getSourceFingerprint(sourceDoc);
+            if (app.pdfDoc !== sourceDoc || sequence !== jsonImportSequence) return;
+            if (expected !== actual) {
+              app.setStatus('❌ JSON 与当前 PDF 的来源不匹配，正文和大纲均未修改。');
+              return;
+            }
+          } else {
+            hideImportLoading();
+            const jsonName = typeof data.fileName === 'string' ? data.fileName : '未记录';
+            if (!window.confirm(`此旧版 JSON 没有 PDF 来源标识，无法核对来源。\nJSON 记录的文件：${jsonName}\n当前 PDF：${app.currentFileName || '未命名'}\n确认两者对应后再继续，否则可能覆盖正文或大纲。是否继续？`)) {
+              app.setStatus('已取消 JSON 导入，正文和大纲均未修改。');
+              return;
+            }
+          }
           const outlineRows = segments.filter(row => row?.isOutline === true);
           const pageRows = segments.filter(row => row && row.isOutline !== true);
           const outlineChanges = outlineRows.length ? await app.outline.prepareTranslations(outlineRows) : new Map();
@@ -367,7 +403,7 @@ app.jsonFileInput.addEventListener('change', async e => {
             const text=importedTexts.get(record.dataId);
             if(record.mergedText!==text){record.mergedText=text;count++;}
           }
-          const outlineCount = app.outline.applyTranslations(outlineChanges);
+          const outlineCount = outlineChanges.size ? app.outline.applyTranslations(outlineChanges) : 0;
           app.mergeApi.unmergeLocked = true;
           committed=true;
           let previewError=null;

@@ -6,6 +6,7 @@ import {PDFFontSettings} from '../src/modules/pdf/pdf-font-settings.js'
 async function fixture(){
  const browser=new Window(),document=browser.document
  document.body.innerHTML='<div class="toolbar"><button id="import"></button></div><div id="v" class="merge-mode"></div>'
+ browser.confirm=()=>true
  const scope={window:browser,document},fonts=PDFFontSettings.create(scope)
  fonts.restore({enabled:true,chinese:'sans-serif',other:'nsimsun'})
  let history=21,begins=0,preparations=0,status='';const record={pageNum:1,dataId:'p1-m1',mergedText:'Existing merged text'}
