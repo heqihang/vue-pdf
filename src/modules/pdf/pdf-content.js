@@ -108,7 +108,7 @@ const buildImportedBackground = () => {
         if(version!==importedBackgroundVersion||sourceDoc!==app.pdfDoc)return null;
         if(!result)return {doc:sourceDoc,pages:new Set(),result:null};
         const changedPages=new Set(result.changedPages||(await app.collectPlainImportedEdits()).map(edit=>edit.pageNum));
-        if(!result.changedPages)for(const record of app.mergeRecords)if(app.fontSettings.enabled||app.regionEditor.has(record.dataId)||record.replacementFlow||record.mergedText!==(record._initialText??record.mergedText))changedPages.add(record.pageNum);
+        if(!result.changedPages)for(const record of app.mergeRecords)if(app.regionEditor.has(record.dataId)||record.replacementFlow||record.mergedText!==(record._initialText??record.mergedText))changedPages.add(record.pageNum);
         // PDF.js会将输入缓冲区移交给Worker；复制一份，保留下载用的原始字节。
         const bytes=result.bytes.slice();
         if (version !== importedBackgroundVersion || sourceDoc !== app.pdfDoc) return null;

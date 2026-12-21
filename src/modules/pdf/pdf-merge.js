@@ -165,7 +165,7 @@ const addOriginalSourceCovers = (cover, layer, pageNum, indices) => {
       }
     };
 
-const hasOriginalMergeLines = record => record.originalLines?.length > 0 && record.mergedText === record._initialText && !app.fontSettings.enabled && !app.regionEditor.has(record.dataId);
+const hasOriginalMergeLines = record => record.originalLines?.length > 0 && record.mergedText === record._initialText && !app.regionEditor.has(record.dataId);
 
 const getMergeDisplayText = record => hasOriginalMergeLines(record) ? record.originalLines.join('\n') : record.mergedText;
 
@@ -239,8 +239,8 @@ const restoreOriginalMergeLines = (span, record) => {
         delete span.dataset.mergeSelection;
         span.textContent = getMergeDisplayText(record);
       }
-      if (record.mergedText === record._initialText && !app.fontSettings.enabled && !app.regionEditor.has(record.dataId)) app.markTextOverflow(span, null);
-      if (record.replacementFixed && (record.mergedText !== record._initialText || app.fontSettings.enabled || app.regionEditor.has(record.dataId))) { fitMergedSpanText(span);return; }
+      if (record.mergedText === record._initialText && !app.regionEditor.has(record.dataId)) app.markTextOverflow(span, null);
+      if (record.replacementFixed && (record.mergedText !== record._initialText || app.regionEditor.has(record.dataId))) { fitMergedSpanText(span);return; }
       if (record.replacementFlow) {
         applyReplacementFlowSpan(span, record);
         return;
@@ -252,7 +252,7 @@ const restoreOriginalMergeLines = (span, record) => {
           top: `${record.topPt * app.getPageScale(record.pageNum)}px`
         });
       }
-      const unchanged = record.mergedText === record._initialText && !app.fontSettings.enabled && !app.regionEditor.has(record.dataId);
+      const unchanged = record.mergedText === record._initialText && !app.regionEditor.has(record.dataId);
       if (record.auditRowFrame) span.dataset.auditRowFrame = '1';
       if (record.preserveSourceAppearance && unchanged) span.dataset.sourceAppearance = '1';
       else delete span.dataset.sourceAppearance;
@@ -353,7 +353,7 @@ const shouldPreserveMergeSourceAppearance = sourceSpans => sourceSpans.every(({s
       if (span.classList.contains('is-json-replaced')) return false;
       if (!span.classList.contains('is-merged')) return true;
       const record = mergeRecords.find(item => item.mergedSpan === span);
-      return !app.fontSettings.enabled && !app.regionEditor.has(record?.dataId) && !!record?.preserveSourceAppearance && record.mergedText === record._initialText;
+      return !app.regionEditor.has(record?.dataId) && !!record?.preserveSourceAppearance && record.mergedText === record._initialText;
     });
 
 const restoreSpanFromSaved = saved => {
@@ -823,7 +823,7 @@ const performMergeImpl = async (selectedSpans, pageNum, textLayer, layerRect, re
       restoreOriginalMergeLines(mergedSpan, mergeRecord);
       mergedSpan.setAttribute('data-id', mergeRecord.dataId);
       mergeRecords.push(mergeRecord);
-      if (!options.deferUiUpdates && (app.importedTexts.size || app.fontSettings.enabled || app.regionEditor.size)) {
+      if (!options.deferUiUpdates && (app.importedTexts.size || app.regionEditor.size)) {
         app.invalidateImportedBackground();
         app.refreshImportedPageBackgrounds(pageNum).catch(err => console.warn('替换底图更新失败:', err));
       }
@@ -978,7 +978,7 @@ const unmergeRecordImpl = rec => {
       mergeRecords.splice(idx, 1);
       app.regionEditor.remove(rec.dataId);
       app.invalidateImportedBackground();
-      if (app.importedTexts.size || app.fontSettings.enabled || app.regionEditor.size) app.applyImportedTexts(rec.pageNum);
+      if (app.importedTexts.size || app.regionEditor.size) app.applyImportedTexts(rec.pageNum);
       return true;
     };
 

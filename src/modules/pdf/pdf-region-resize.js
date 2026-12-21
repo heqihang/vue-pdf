@@ -91,7 +91,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const t=app.pdfViewer.getPageView(info.pageNum-1).viewport.transform||[info.scale,0,0,-info.scale,0,0];
       const [a,b,c,d]=t,det=a*d-b*c;
       const x=(d*dx-c*dy)/det,y=-(-b*dx+a*dy)/det;
-      return {...info.frame,alignment:'left',x:info.frame.x+x,top:info.frame.top+y,offsetX:(info.frame.offsetX||0)+x,offsetY:(info.frame.offsetY||0)+y};
+      return {...info.frame,x:info.frame.x+x,top:info.frame.top+y,offsetX:(info.frame.offsetX||0)+x,offsetY:(info.frame.offsetY||0)+y};
     };
     const resizedFrame=(info,g,axis,dx,dy)=>{
       if(axis!=='x'&&axis!=='y')return {frame:{...info.frame},geometry:g};
@@ -189,11 +189,11 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const draw=state=>{
       if(state.suppressPreview){clearActive();preview.hidden=erase.hidden=overlay.hidden=true;return;}
       position(state.info,state.frame,state.draftG||state.g);
-      if(!state.moved||!state.font||!state.paper)return;
+      if(!state.moved||!state.font||!state.paper||state.axis==='move'&&state.info.nativeMove)return;
       const key=`${state.frame.width}:${state.frame.height}:${!!state.frame.singleLine}:${state.frame.alignment}`;
       if(state.layoutKey!==key){
         state.layoutKey=key;
-        state.layout={...app.layoutFixedPdfText(state.info.text,state.metric||=app.regionEditor.measure(state.font,state.info.style),state.info.style.fontSize,state.info.style.lineHeight,state.frame.width,state.frame.height,{singleLine:!!state.frame.singleLine,baselineOffset:state.info.style.positionBaseline??state.info.base.baselineOffset}),
+        state.layout=state.axis==='move'&&state.info.base.lines?{...state.info.base,alignment:state.info.boundarySourceFrame?'left':state.frame.alignment||'left'}:{...app.layoutFixedPdfText(state.info.text,state.metric||=app.regionEditor.measure(state.font,state.info.style),state.info.style.fontSize,state.info.style.lineHeight,state.frame.width,state.frame.height,{singleLine:!!state.frame.singleLine,baselineOffset:state.info.style.positionBaseline??state.info.base.baselineOffset}),
           alignment:state.frame.alignment||'left',letterSpacing:state.info.style.letterSpacing||0,wordSpacing:state.info.style.wordSpacing||0};
       }
       overlay.dataset.incomplete=state.layout.incomplete?'1':'0';overlay.dataset.multiline=state.layout.lines.length>1?'1':'0';
@@ -219,7 +219,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(handle.dataset.axis==='move'&&groupMove.start(event,current)){hide();return;}
       event.preventDefault();event.stopImmediatePropagation();
       if(app.smartMerge.running||app.jsonFileInput.dataset.importing)return;
-      const state={info:current,g:geometry(current),axis:handle.dataset.axis,x:event.clientX,y:event.clientY,frame:{...current.frame,alignment:'left',...(handle.dataset.axis==='move'?{}:{singleLine:false})},pointer:event.pointerId,moved:false,phase:'drag'};drag=state;
+      const state={info:current,g:geometry(current),axis:handle.dataset.axis,x:event.clientX,y:event.clientY,frame:{...current.frame,...(handle.dataset.axis==='move'?{}:{singleLine:false,alignment:'left'})},pointer:event.pointerId,moved:false,phase:'drag'};drag=state;
       preview.hidden=erase.hidden=true;
       showEdge(state.axis);handle.setPointerCapture?.(event.pointerId);
           state.paperTask=preparePaper(state).then(ready=>{if(isActiveDrag(state)){state.paper=ready;scheduleDragDraw(state);}});

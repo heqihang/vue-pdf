@@ -20,6 +20,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     dialog.setAttribute('aria-labelledby', 'regionEditorTitle');
     dialog.innerHTML = `<form novalidate>
       <h2 id="regionEditorTitle">调整文字区域</h2>
+      <p data-region-format-scope hidden>仅应用填写或修改的项目；留空项保留各区域的原值。</p>
       <label>字号（px）<input name="fontSize" type="number" min="1" max="200" step="1" inputmode="numeric" required></label>
       <label>行间距（px）<input name="lineHeight" type="number" min="1" max="300" step="1" inputmode="numeric" required></label>
       <p class="region-error" role="alert" aria-live="polite"></p>
@@ -72,7 +73,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const lineCount=Number(element.dataset.mergeSelection)||app.overflowApi.getLayout(element)?.lines.length||element.textContent.split(/\r?\n/).length;
         const count=String(Math.max(1,lineCount));
         if(element.dataset.regionLines!==count)element.dataset.regionLines=count;
-        if(overrides.has(regionId(element)))element.dataset.regionCustom='1';else delete element.dataset.regionCustom;
+        if(overrides.has(regionId(element))&&!overrides.get(regionId(element)).tightMove)element.dataset.regionCustom='1';else delete element.dataset.regionCustom;
       }else{delete element.dataset.regionLines;delete element.dataset.regionCustom;}
       if(active){
         if(!attributes.has(element))attributes.set(element,Object.fromEntries(['tabindex','role','title','aria-label','aria-disabled'].map(name=>[name,element.getAttribute?.(name)??null])));
@@ -157,10 +158,17 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const layout = (id, text, font, base) => {
       const style = overrides.get(id);
       if (!style) return base;
-      const frame = {...(style.frame || base),alignment:'left'};
+      const frame = {...(style.frame || base)};
+      const alignment=frame.alignment||base.alignment||'left';
+      if(style.moveOnly&&frame.width===base.width&&frame.height===base.height&&!!frame.singleLine===!!base.singleLine
+        &&style.fontSize===base.fontSize&&style.lineHeight===base.lineHeight
+        &&(style.positionBaseline??base.baselineOffset)===base.baselineOffset
+        &&(style.letterSpacing||0)===(base.letterSpacing||0)&&(style.wordSpacing||0)===(base.wordSpacing||0)){
+        return {...base,...frame,alignment};
+      }
       const result = app.layoutFixedPdfText(text, measure(font, style), style.fontSize, style.lineHeight,
         frame.width, frame.height, { singleLine: !!frame.singleLine, baselineOffset:style.positionBaseline });
-      return { ...base, ...frame, ...result, alignment:'left', text:base.text??text, letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing };
+      return { ...base, ...frame, ...result, alignment, text:base.text??text, letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing };
     };
     const limits = { fontSize:[1,200], letterSpacing:[-5,30], wordSpacing:[-5,40], lineHeight:[1,300] };
     const validate = value => {
@@ -170,7 +178,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if (!/^p\d+-/.test(id)) throw new Error('未找到区域编号。');
       validate(value);
       edited.add(id);
-      overrides.set(id, { ...value, frame: value.frame ? {...Object.fromEntries(['x','top','offsetX','offsetY','width','height','singleLine','alignment','rotated','fixedBounds'].filter(key=>value.frame[key]!==undefined).map(key=>[key,value.frame[key]])),alignment:'left'} : undefined });
+      overrides.set(id, { ...value, frame: value.frame ? {...Object.fromEntries(['x','top','offsetX','offsetY','width','height','singleLine','alignment','rotated','fixedBounds'].filter(key=>value.frame[key]!==undefined).map(key=>[key,value.frame[key]]))} : undefined });
     };
     const locate = event => {
       if(!canEdit()||app.mergeMode||app.unmergeMode||app.smartMerge.running||app.jsonFileInput.dataset.importing)return null;
@@ -199,7 +207,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const base=model||{fontSize:parseFloat(css.fontSize)/scale,lineHeight:parseFloat(css.lineHeight)/scale||parseFloat(css.fontSize)/scale*1.2,
         width:(Number.isFinite(parseFloat(css.width))?parseFloat(css.width)*sx:rect.width)/scale,
         height:(Number.isFinite(parseFloat(css.height))?parseFloat(css.height)*sy:rect.height)/scale,singleLine:!/[\r\n]/.test(element.textContent)};
-      const view=app.pdfViewer?.getPageView(pageNum-1),pageRect=element.closest('.page').getBoundingClientRect();
+      const view=app.pdfViewer?.getPageView(pageNum-1);
+      // PDF.js coordinates start at the text layer, inside the viewer's page border.
+      const pageRect=(element.closest('.textLayer')||element.closest('.page')).getBoundingClientRect();
       const m=boundaryMatrix||raw,w=base.width*scale,h=base.height*scale;
       const originLeft=rect.left-Math.min(0,m[0]*w,m[2]*h,m[0]*w+m[2]*h),originTop=rect.top-Math.min(0,m[1]*w,m[3]*h,m[1]*w+m[3]*h);
       const point=view?.viewport?.convertToPdfPoint?.(originLeft-pageRect.left,originTop-pageRect.top);
@@ -221,19 +231,20 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
         if(!Number.isFinite(baselineOffset)||baselineOffset<0)baselineOffset=app.getPreviewBaselineOffset(css.fontFamily,base.fontSize*scale,base.lineHeight*scale,element.textContent,'400')/scale;
       }
-      const saved=overrides.get(id),style={fontSize:saved?.fontSize??base.fontSize,lineHeight:saved?.lineHeight??base.lineHeight,letterSpacing:saved?.letterSpacing||0,wordSpacing:saved?.wordSpacing||0,positionBaseline:saved?.positionBaseline??baselineOffset};
-      let frame={...origin,...base,...saved?.frame},boundarySourceFrame=null,boundaryShift=null;
+      const saved=overrides.get(id),style={fontSize:saved?.fontSize??base.fontSize,lineHeight:saved?.lineHeight??base.lineHeight,letterSpacing:saved?.letterSpacing??base.letterSpacing??0,wordSpacing:saved?.wordSpacing??base.wordSpacing??0,positionBaseline:saved?.positionBaseline??baselineOffset};
+      let frame={...origin,...base,...saved?.frame},boundarySourceFrame=null,boundaryShift=null,boundaryTranslation=null;
       // 完整单行的蓝框贴合文字；首次编辑/拉伸同样使用该可见范围。
-      if(!saved&&model?.singleLine&&!model.incomplete&&!model.truncated&&!model.clipped&&model.contentWidth>0&&model.contentWidth<model.width){
+      if((!saved||saved.tightMove)&&model?.singleLine&&!model.incomplete&&!model.truncated&&!model.clipped&&model.contentWidth>0&&model.contentWidth<model.width){
         boundarySourceFrame={...frame};
         const shift=model.alignment==='center'?(model.width-model.contentWidth)/2:model.alignment==='right'?model.width-model.contentWidth:0;
         const matrix=/^matrix\(([^)]+)\)$/.exec(css.transform||''),m=matrix?matrix[1].split(',').map(Number):[1,0,0,1,0,0];
         boundaryShift={x:m[0]*shift*scale,y:m[1]*shift*scale};
         const [a,b,c,d]=view?.viewport?.transform||[scale,0,0,-scale,0,0],det=a*d-b*c;
         const dx=(d*boundaryShift.x-c*boundaryShift.y)/det,dy=-(-b*boundaryShift.x+a*boundaryShift.y)/det;
+        boundaryTranslation={dx,dy};
         frame={...frame,x:frame.x+dx,top:frame.top+dy,width:model.contentWidth,offsetX:(frame.offsetX||0)+dx,offsetY:(frame.offsetY||0)+dy};
       }
-      return {id,pageNum,doc,frame,boundarySourceFrame,boundaryShift,boundaryMatrix,element,style,base,record,scale,
+      return {id,pageNum,doc,frame,nativeMove:!!saved?.nativeMove||!saved&&!model&&!record&&/^p\d+-\d+$/.test(id),boundarySourceFrame,boundaryShift,boundaryTranslation,boundaryMatrix,element,style,base,record,scale,
         text:app.importedTexts.get(id)??record?.mergedText??base.text??element.dataset.jsonLogicalText??element.dataset.jsonOriginalText??element.textContent,
         family:base.family||record?.importedFontFamily||record?.fontFamily||css.fontFamily,
         color:base.color||record?.fontColor||'rgb(0, 0, 0)'};
@@ -247,14 +258,22 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const open = async element => {
       if(!canEdit()||busy||batchPending||geometryBatch||!app.pdfDoc||app.regionResize?.dragging)return;
       if(app.smartMerge.running||app.jsonFileInput.dataset.importing){app.setStatus('请等待当前处理完成后再调整区域。');return;}
-      const sequence=++generation,current=await resolve(element);
-      if(!canEdit()||!current||sequence!==generation)return;
-      target=current;
-      const {style,id,pageNum}=current;
+      const sequence=++generation,doc=app.pdfDoc,id=regionId(element);
+      const ids=selectedIds.has(id)?[...selectedIds]:[id];
+      const rows=ids.length>1?await resolveSelection():[await resolve(element)];
+      if(!canEdit()||doc!==app.pdfDoc||!rows[0]||sequence!==generation||selectedId!==id
+        ||ids.length!==selectedIds.size||ids.some(value=>!selectedIds.has(value)))return;
+      const initial={};
+      target={rows,doc,initial};
+      dialog.querySelector('#regionEditorTitle').textContent=rows.length>1?`调整 ${rows.length} 个文字区域`:'调整文字区域';
+      dialog.querySelector('[data-region-format-scope]').hidden=rows.length===1;
       for(const [name,input] of Object.entries(fields)){
-        input.value=String(Math.round(style[name]*current.scale));
-        input.min=String(Math.ceil(limits[name][0]*current.scale));
-        input.max=String(Math.floor(limits[name][1]*current.scale));
+        const values=rows.map(row=>row.style[name]*row.scale);
+        const mixed=values.some(value=>Math.abs(value-values[0])>1e-6);
+        input.value=initial[name]=mixed?'':String(Math.round(values[0]));
+        input.placeholder=mixed?'多个值':'';
+        input.min=String(Math.max(...rows.map(row=>Math.ceil(limits[name][0]*row.scale))));
+        input.max=String(Math.min(...rows.map(row=>Math.floor(limits[name][1]*row.scale))));
         input.step='1';
       }
       error.textContent='';opener=document.activeElement;
@@ -276,27 +295,46 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     const apply = async reset => {
       if (!canEdit() || !target || busy || target.doc !== app.pdfDoc) return;
-      const current = target, previous = overrides.get(current.id), previouslyEdited=edited.has(current.id), sequence=generation;
-      const finishHistory=app.sessionApi?.begin(reset?'恢复默认排版':'调整字号和行间距');let committed=false;
+      const {rows,doc,initial}=target, sequence=generation;
+      const snapshots=rows.map(({id})=>({id,value:overrides.get(id),edited:edited.has(id)}));
+      let updates=[];
       try {
-        if(!reset)readValues(current.scale);
-        if (reset) overrides.delete(current.id);
+        if(reset)updates=snapshots.filter(snapshot=>snapshot.value).map(({id})=>({id}));
         else {
-          set(current.id,updatedStyle(current,readValues(current.scale)));
+          const values=readValues(initial);
+          updates=Object.keys(values).length?rows.map(row=>{
+            const style={...row.style,...Object.fromEntries(Object.entries(values).map(([name,value])=>[name,value/row.scale]))};
+            const value=updatedStyle(row,style);
+            validate(value);
+            return {id:row.id,value};
+          }):[];
         }
-        busy = true;
-        form.querySelectorAll('button,input').forEach(element => element.disabled = true);
-        error.textContent = '正在更新此区域…';
-        await refresh(current);
-        if (current.doc !== app.pdfDoc) return;
-        committed=true;busy = false;close();app.setStatus(reset ? '已恢复该区域的默认排版。' : '已更新该区域的字号和行间距。');
-      } catch (err) {
-        if(!busy){error.textContent=err.message;return;}
-        if (current.doc === app.pdfDoc) {
-          if (previous) overrides.set(current.id, previous); else overrides.delete(current.id);
-          if(!previouslyEdited)edited.delete(current.id);
-          try { await refresh(current); } catch (restoreError) { console.warn('区域预览恢复失败:', restoreError); }
-          error.textContent = err.message || '区域更新失败，请重试。';
+      }catch(err){error.textContent=err.message;return;}
+      if(!updates.length){close();return;}
+      let finishHistory,committed=false,started=false;
+      try {
+        finishHistory=app.sessionApi?.begin(reset?'恢复默认排版':'调整字号和行间距');
+        busy=true;started=true;
+        form.querySelectorAll('button,input').forEach(element=>element.disabled=true);
+        error.textContent=`正在更新 ${updates.length} 个区域…`;
+        for(const {id,value} of updates){
+          if(reset)overrides.delete(id);
+          else set(id,value);
+        }
+        await refresh(rows[0]);
+        if(doc!==app.pdfDoc||sequence!==generation)return;
+        committed=true;busy=false;close();
+        app.setStatus(reset?`已恢复 ${updates.length} 个区域的默认排版。`:`已更新 ${updates.length} 个区域的排版。`);
+      } catch(err) {
+        if(doc===app.pdfDoc&&sequence===generation){
+          if(started){
+            for(const {id,value,edited:wasEdited} of snapshots){
+              if(value)overrides.set(id,value);else overrides.delete(id);
+              if(wasEdited)edited.add(id);else edited.delete(id);
+            }
+            try{await refresh(rows[0]);}catch(restoreError){console.warn('区域预览恢复失败:',restoreError);}
+          }
+          error.textContent=err.message||'区域更新失败，请重试。';
         }
       } finally {
         finishHistory?.(committed);
@@ -305,9 +343,16 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     // 始终匹配完整逻辑文本，不能用截断后的 DOM 文本或被吸收的源片段匹配。
     const textKey=PDFRegionGroup.key;
-    const readValues=scale=>{
-      if(Object.values(fields).some(input=>!/^\d+$/.test(input.value.trim())||!Number.isSafeInteger(Number(input.value))))throw new Error('字号和行间距请输入整数。');
-      return Object.fromEntries(Object.entries(fields).map(([name,input])=>[name,Number(input.value)/scale]));
+    const readValues=initial=>{
+      const values={};
+      for(const [name,input] of Object.entries(fields)){
+        const raw=input.value.trim();
+        if(!raw||raw===initial[name])continue;
+        if(!/^\d+$/.test(raw)||!Number.isSafeInteger(Number(raw))||Number(raw)<Number(input.min)||Number(raw)>Number(input.max))
+          throw new Error('请输入允许范围内的整数字号和行间距。');
+        values[name]=Number(raw);
+      }
+      return values;
     };
     const updatedStyle=(current,values)=>({...current.style,...values,
       positionBaseline:Number.isFinite(current.style.positionBaseline)?current.style.positionBaseline*values.fontSize/current.style.fontSize:undefined,frame:current.frame});
@@ -592,16 +637,27 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     const restoreGeometry=(id,snapshot)=>restoreGeometries([{id,snapshot}]);
     const geometryKeys=['x','top','width','height','offsetX','offsetY'];
+    // The visible blue outline can be narrower than the layout that produced it.
+    // A move translates that full layout; it must never turn the tight outline into a clipping box.
+    const moveGeometry=(current,frame)=>{
+      const source=current.boundarySourceFrame;
+      if(!source)return frame;
+      const {dx,dy}=current.boundaryTranslation;
+      return {...source,x:frame.x-dx,top:frame.top-dy,offsetX:(frame.offsetX||0)-dx,offsetY:(frame.offsetY||0)-dy};
+    };
     const transformMany=async (current,steps)=>{
       if(!canEdit())throw new Error(!app.mergeApi?.unmergeLocked?'请先导入 JSON 替换内容，再调整区域。':app.jsonFileInput.dataset.importing?'JSON 正在导入，请稍候再编辑。':'预览模式只读，请先点击“显示边界”再编辑。');
       if(busy||dialog.open||current.doc!==app.pdfDoc)throw new Error('页面正在处理，请稍后重试。');
-      let prior=current.frame,label;
+      let prior=current.frame,label,translation=true;
       for(const {moving,frame:requested} of steps){
         const frame={...prior,...requested,...(moving?{}:{singleLine:false})};
         if(!Number.isFinite(frame.width)||!Number.isFinite(frame.height)||frame.width<=0||frame.height<=0||moving&&(!Number.isFinite(frame.x)||!Number.isFinite(frame.top)))throw new Error('区域尺寸无效。');
         if(geometryKeys.every(key=>Math.abs((frame[key]||0)-(prior[key]||0))<1e-7))continue;
         const before=geometrySnapshot(current.id);
-        set(current.id,{...current.style,positionBaseline:current.style.positionBaseline??current.base?.baselineOffset,frame});
+        translation&&=moving;
+        set(current.id,{...current.style,moveOnly:translation,tightMove:translation&&!!current.boundarySourceFrame,nativeMove:translation&&current.nativeMove,
+          positionBaseline:current.style.positionBaseline??current.base?.baselineOffset,
+          frame:translation?moveGeometry(current,frame):frame});
         label=moving?'移动区域':'调整区域大小';
         app.sessionApi?.recordGeometry(current.id,label,before,geometrySnapshot(current.id));
         prior=frame;
@@ -619,7 +675,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         seen.add(current.id);
         const frame={...current.frame,...Object.fromEntries(['x','top','offsetX','offsetY'].map(key=>[key,requested[key]??current.frame[key]??0]))};
         if(!['x','top','offsetX','offsetY'].every(key=>Number.isFinite(frame[key])))throw new Error('区域位置无效。');
-        const value={...current.style,positionBaseline:current.style.positionBaseline??current.base?.baselineOffset,frame};validate(value);
+        const value={...current.style,moveOnly:true,tightMove:!!current.boundarySourceFrame,nativeMove:current.nativeMove,positionBaseline:current.style.positionBaseline??current.base?.baselineOffset,frame:moveGeometry(current,frame)};validate(value);
         if(!/^p\d+-/.test(current.id))throw new Error('未找到区域编号。');
         if(geometryKeys.every(key=>Math.abs((frame[key]||0)-(current.frame[key]||0))<1e-7))continue;
         updates.push({current,value,before:geometrySnapshot(current.id)});

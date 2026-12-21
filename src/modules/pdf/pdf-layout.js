@@ -77,6 +77,15 @@ const createFixedPlainLayout = async (pageNum,id,text,sources,annotation) => {
       const index=content.items.filter(item=>item.str?.trim()).indexOf(dominant)+1,appearance=(await app.getPageSourceAppearances(pageNum)).get(index);
       const weight=app.inferFontWeight(font?.name,appearance?.fontWeight||'normal'),fontStyle=font?.italic||/italic|oblique/i.test(font?.name||'')?'italic':'normal';
       const family=app.getReplacementFontFamily(text,style.fontFamily||'serif',font?.name,font,weight);
+      const override=app.regionEditor.get(id);
+      if(override?.nativeMove&&override.frame&&!annotation&&sources.length===1&&text===item.str){
+        const frame=override.frame;
+        return {...frame,id,item,text,lines:[text],fontSize:override.fontSize,lineHeight:override.lineHeight,
+          baselineOffset:override.positionBaseline??override.fontSize*.8,contentWidth:Math.abs(item.width),
+          family,originalFontName:font?.name,fontWeight:weight,fontStyle,color:appearance?.color||'rgb(0, 0, 0)',
+          fontStrokeWidthPt:appearance?.strokeWidth,fixedBounds:false,
+          nativeShift:{x:frame.offsetX||0,y:frame.offsetY||0}};
+      }
       const metric=await app.getReplacementMetrics(pageNum,text+'...',family,font?.name,weight,fontStyle);
       const size=Math.max(1,Math.hypot(item.transform[0],item.transform[1]),Math.hypot(item.transform[2],item.transform[3]),Math.abs(item.height||0));
       const ascent=metric.heightAtSize(size,{descender:false}),fontHeight=metric.heightAtSize(size),pageHeight=page.view[3]-page.view[1];
@@ -121,7 +130,7 @@ const getPlainReplacementLayouts = async pageNum => {
           }
           for(const [index,item]of items.entries()){
             const id=`p${pageNum}-${index+1}`;
-            if(excluded.has(index+1)||(!app.regionEditor.has(id)&&!app.fontSettings.enabled&&(!app.importedTexts.has(id)||app.importedTexts.get(id)===item.str)))continue;
+            if(excluded.has(index+1)||(!app.regionEditor.has(id)&&(!app.importedTexts.has(id)||app.importedTexts.get(id)===item.str)))continue;
             entry.layouts.set(id,await createFixedPlainLayout(pageNum,id,app.importedTexts.get(id)??item.str,[item]));
           }
           return entry.layouts;
@@ -132,10 +141,10 @@ const getPlainReplacementLayouts = async pageNum => {
 
 const collectPlainImportedEdits = async onlyPage => {
       const edits = [];
-      if (!app.pdfDoc || (!app.fontSettings.enabled && !app.regionEditor.size && app.importedTexts.size === 0)) return edits;
+      if (!app.pdfDoc || (!app.regionEditor.size && app.importedTexts.size === 0)) return edits;
       const importedPages = new Set([...app.importedTexts.keys()].map(id => Number(/^p(\d+)-/.exec(id)?.[1])).filter(Number.isInteger));
       for (let pageNum = onlyPage || 1; pageNum <= (onlyPage || app.pdfDoc.numPages); pageNum++) {
-        if (!app.fontSettings.enabled && !app.regionEditor.pages().has(pageNum) && !importedPages.has(pageNum)) continue;
+        if (!app.regionEditor.pages().has(pageNum) && !importedPages.has(pageNum)) continue;
         const textContent = await app.getPageTextContent(pageNum);
         if (!textContent?.items) continue;
         const layouts = await getPlainReplacementLayouts(pageNum);
@@ -368,7 +377,6 @@ const prepareImportedReplacementLayouts = async onlyPage => {
       for (const record of records) { if (app.importedTexts.has(record.dataId) && app.importedTexts.get(record.dataId) !== record._initialText) continue;const content=await app.getPageTextContent(record.pageNum),items=content?.items.filter(item=>item.str?.trim())||[],sources=app.getMergeSourceIndices(record).map(index=>({id:`p${record.pageNum}-${index}`,text:items[index-1]?.str||''}));if(sources.some(row=>app.importedTexts.has(row.id)&&app.importedTexts.get(row.id)!==row.text)) app.importedTexts.set(record.dataId,app.joinMergedTextParts(sources.map(row=>app.importedTexts.get(row.id)??row.text))); }
       const pages = new Set([...app.importedTexts.keys()].map(id => Number(/^p(\d+)-/.exec(id)?.[1])).filter(number => Number.isInteger(number) && number > 0 && number <= app.pdfDoc?.numPages));
       for(const pageNum of app.regionEditor.pages())pages.add(pageNum);
-      if(app.fontSettings.enabled)for(let pageNum=1;pageNum<=app.pdfDoc.numPages;pageNum++)pages.add(pageNum);
       if(onlyPage){pages.clear();pages.add(onlyPage);}
       const sourceDoc=app.pdfDoc;
       let preparedPages=0;
@@ -379,7 +387,7 @@ const prepareImportedReplacementLayouts = async onlyPage => {
         if(app.pdfDoc!==sourceDoc)throw new Error("PDF 已切换");
         const text = app.importedTexts.get(record.dataId) ?? record.mergedText;
         delete record.replacementCompact;
-        if (text === record._initialText && !app.fontSettings.enabled && !app.regionEditor.has(record.dataId)) { delete record.replacementBand;delete record.replacementFixed;continue; }
+        if (text === record._initialText && !app.regionEditor.has(record.dataId)) { delete record.replacementBand;delete record.replacementFixed;continue; }
         const content = await app.getPageTextContent(record.pageNum), page = await app.pdfDoc.getPage(record.pageNum);
         await page.getOperatorList();
         const nativeItems = content?.items.filter(item => item.str?.trim()) || [], source = app.getDominantSourceItem(app.getMergeSourceIndices(record).map(index => nativeItems[index - 1]).filter(Boolean), page);

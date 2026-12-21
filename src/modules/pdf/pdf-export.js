@@ -155,6 +155,31 @@ const setPdfOpenFirstPage = doc => {
       doc.catalog.set(PDFLib.PDFName.of('OpenAction'),doc.context.obj([first.ref,PDFLib.PDFName.of('XYZ'),x,y+height,null]));
     };
 
+// 只修改原有书签对象的 Title，保留原 PDF 的目标坐标、链接动作和树结构。
+const writeOutlineTitles = (pdf, changes) => {
+  if (!changes.size) return;
+  const { PDFDict, PDFHexString, PDFName } = PDFLib;
+  const outlineKey = PDFName.of('Outlines'), firstKey = PDFName.of('First');
+  const nextKey = PDFName.of('Next'), titleKey = PDFName.of('Title');
+  const root = pdf.context.lookup(pdf.catalog.get(outlineKey));
+  const visited = new Set();
+  const pending = root instanceof PDFDict ? [[root.get(firstKey), 'outline', 1]] : [];
+  // PDF.js 按层读取书签，使用相同的顺序保持树路径编号一致。
+  for (let i = 0; i < pending.length; i++) {
+    const [ref, parent, index] = pending[i];
+    const node = pdf.context.lookup(ref);
+    if (!(node instanceof PDFDict) || visited.has(node)) continue;
+    visited.add(node);
+    const id = `${parent}-${index}`;
+    if (changes.has(id)) {
+      node.set(titleKey, PDFHexString.fromText(changes.get(id)));
+      changes.delete(id);
+    }
+    pending.push([node.get(firstKey), id, 1], [node.get(nextKey), parent, index + 1]);
+  }
+  if (changes.size) throw new Error('无法匹配部分已修改的大纲书签，PDF 未导出。');
+};
+
 const previewRevisions=new WeakMap();
 const generateEditedPdf = async (options={}) => {
       const omitted=new Set(options.omitRegionIds||[]);
@@ -169,7 +194,7 @@ const generateEditedPdf = async (options={}) => {
         if(onlyPage&&merge.pageNum!==onlyPage)return false;
         const initialText = merge._initialText ?? merge.mergedText;
         const text = app.importedTexts.get(merge.dataId) ?? merge.mergedText;
-        return app.fontSettings.enabled || app.regionEditor.has(merge.dataId) || !!merge.replacementFlow || String(text ?? '') !== String(initialText ?? '');
+        return app.regionEditor.has(merge.dataId) || !!merge.replacementFlow || String(text ?? '') !== String(initialText ?? '');
       });
       if (editedMerges.length === 0 && plainImportedEdits.length === 0 && !omitted.size) return null;
 
@@ -209,7 +234,7 @@ const generateEditedPdf = async (options={}) => {
       for (const group of nativePlainGroups.values()) {
         const replay = app.captureOriginalMergeFlow(pdfLibDoc, pages[group.pageNum-1], {
           pageNum:group.pageNum, sourceIndices:group.indices, mergedText:'', _initialText:'',
-          replacementFlow:{changed:false,x:group.shift.x,recordX:0,originalTop:group.shift.y,top:0}
+          replacementFlow:{changed:false,x:group.shift.x,recordX:0,originalTop:0,top:group.shift.y}
         }, fontCache);
         if (replay) group.edits.forEach((edit,index) => nativePlainReplays.set(edit,index ? '' : replay));
       }
@@ -463,13 +488,23 @@ app.downloadBtn.addEventListener('click', async () => {
         await app.regionEditor.whenGeometrySettled(true);
         if(sourceDoc!==app.pdfDoc)return;
         app.setStatus('📦 正在生成 PDF...');
-        if (app.mergeApi.mergeRecords.length > 0 || app.importedTexts.size > 0 || app.fontSettings.enabled || app.regionEditor.size) {
+        if (app.mergeApi.mergeRecords.length > 0 || app.importedTexts.size > 0 || app.regionEditor.size) {
           const preview=await app.buildImportedBackground();
           if(sourceDoc!==app.pdfDoc)return;
           if(!preview){app.setStatus('页面内容正在更新，请稍后导出');return;}
           const editedPdfResult=preview?.result;
           if (editedPdfResult) {
-            app.downloadBlob(editedPdfResult.bytes, app.getEditedFileName());
+            const changes = new Map(app.outline.snapshotTranslations());
+            let bytes = editedPdfResult.bytes;
+            if (changes.size) {
+              // 正文预览有缓存；按点击下载时的最新大纲写入独立副本。
+              const doc = await PDFLib.PDFDocument.load(bytes, {updateMetadata:false});
+              if (sourceDoc !== app.pdfDoc) return;
+              writeOutlineTitles(doc, changes);
+              bytes = await doc.save({useObjectStreams:true});
+            }
+            if (sourceDoc !== app.pdfDoc) return;
+            app.downloadBlob(bytes, app.getEditedFileName());
             let exportStatus = `✅ 已下载修改后的 PDF · ${editedPdfResult.vectorTextCount} 处可复制文本`;
             if (editedPdfResult.rasterFallbackCount > 0) {
               exportStatus += ` · ${editedPdfResult.rasterFallbackCount} 处特殊字符使用兼容图像`;
@@ -481,8 +516,10 @@ app.downloadBtn.addEventListener('click', async () => {
 
         // 内容未修改时也设置打开位置，避免继承原PDF指向后续页的打开动作。
         const doc=await app.loadEditablePdf();
+        if(sourceDoc!==app.pdfDoc)return;
         doc.setProducer('PDF Viewer');
         setPdfOpenFirstPage(doc);
+        writeOutlineTitles(doc, new Map(app.outline.snapshotTranslations()));
         const bytes=await doc.save({useObjectStreams:true});
         if(sourceDoc!==app.pdfDoc)return;
         app.downloadBlob(bytes, app.currentFileName || 'document.pdf');

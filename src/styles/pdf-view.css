@@ -127,6 +127,11 @@
         }
 
         .clear-btn {
+            flex: 0 0 24px;
+            box-sizing: border-box;
+            display: grid;
+            place-items: center;
+            padding: 0;
             width: 24px;
             height: 24px;
             border-radius: 50%;
@@ -135,7 +140,7 @@
             color: white;
             cursor: pointer;
             font-size: 1rem;
-            line-height: 24px;
+            line-height: 1;
         }
 
         .clear-btn:hover {
@@ -822,14 +827,14 @@
         .toolbar-title { flex:none; white-space:nowrap; font-size:16px; }
         .toolbar .spacer { min-width:0; }
         .toolbar .page-nav { flex:none; white-space:nowrap; }
-        .toolbar .file-info { min-width:0; max-width:210px; flex:0 1 210px; }
+        .toolbar .file-info { min-width:34px; max-width:210px; flex:0 1 210px; }
         .toolbar .file-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .toolbar .toolbar-action-btn,.toolbar .upload-btn { flex:none; white-space:nowrap; }
         .toolbar .toolbar-actions { flex-wrap:wrap; gap:8px; min-width:0; }
         .toolbar .toolbar-divider { height:22px; margin-inline:2px; }
         .toolbar .toolbar-action-btn { min-height:32px; padding:6px 10px; }
         @media(max-width:1750px) {
-            .toolbar .toolbar-actions { order:10; flex:1 0 100%; padding-top:8px; border-top:1px solid #ffffff20; }
+            .toolbar .toolbar-actions { order:10; flex:1 0 100%; justify-content:flex-end; padding-top:8px; border-top:1px solid #ffffff20; }
             .toolbar .file-info { max-width:260px; flex-basis:260px; }
         }
         @media(max-width:700px) {
@@ -854,3 +859,37 @@
         @media print { .region-geometry-loading { display:none !important; } }
 .history-loading-card { display:flex; align-items:center; gap:12px; padding:20px 24px; border-radius:12px; background:white; color:#263244; box-shadow:0 8px 32px #0f172a25; font:14px/1.5 sans-serif; }
         .history-loading .loading-spinner, .region-geometry-loading .loading-spinner { width:24px; height:24px; border-width:3px; }
+
+/* 文档书签侧栏与 PDF 页面分别滚动。 */
+.pdf-outline {
+    position: absolute;
+    inset: var(--pdf-toolbar-height,56px) auto 0 0;
+    width: min(280px, 46vw);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    background: #263244;
+    color: #f1f5f9;
+    border-right: 1px solid #475569;
+}
+.pdf-outline[hidden], .pdf-outline ul[hidden] { display: none; }
+.viewerContainer.pdf-outline-open { left: min(280px, 46vw); }
+.pdf-outline-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid #475569;
+}
+.pdf-outline-header h2 { margin: 0; font-size: 14px; }
+.pdf-outline-content { overflow: auto; overscroll-behavior: contain; padding: 6px; }
+.pdf-outline-content ul { list-style: none; margin: 0; padding: 0; }
+.pdf-outline-content li > ul { padding-inline-start: 14px; }
+.pdf-outline-row { display: flex; align-items: flex-start; }
+.pdf-outline button { color: inherit; font: inherit; border: 0; background: transparent; cursor: pointer; }
+.pdf-outline .pdf-outline-branch { flex: 0 0 22px; min-height: 28px; }
+.pdf-outline .pdf-outline-branch[aria-expanded="true"] { transform: rotate(90deg); }
+.pdf-outline-label { flex: 1; min-width: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 8px; }
+.pdf-outline button:hover, .pdf-outline [aria-current] { background: #3a5271; }
+.pdf-outline-error:not(:empty), .pdf-outline-content p { font-size: 13px; padding: 8px; }
+#pdfOutlineToggle[aria-expanded="true"] { background: #3a5271; }

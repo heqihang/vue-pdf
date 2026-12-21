@@ -152,11 +152,16 @@ app.exportJsonBtn.addEventListener('click', async () => {
       try {
         app.setStatus('📤 正在生成 JSON...');
         const segments = [];
-        const numPages = app.pdfDoc.numPages;
+        const sourceDoc = app.pdfDoc;
+        const numPages = sourceDoc.numPages;
         for (let n = 1; n <= numPages; n++) {
           const pageSegments = await buildJsonSegmentsForPage(n);
+          if (app.pdfDoc !== sourceDoc) return;
           segments.push(...pageSegments);
         }
+        const outlineSegments = await app.outline.segments();
+        if (app.pdfDoc !== sourceDoc) return;
+        for (const entry of outlineSegments) segments.push(entry);
         const jsonData = {
           fileName: app.currentFileName || 'document.pdf',
           canBeTranslated: true,
@@ -207,7 +212,7 @@ const applyImportedTexts = (pageNum,options={}) => {
         assignPageElementIds(pageDiv, Number(pageDiv.dataset.pageNumber));
         if (!layer) return;
         const number = Number(pageDiv.dataset.pageNumber);
-        if ((importedTexts.size || app.fontSettings.enabled || app.regionEditor.size) && !app.plainReplacementLayoutCache.has(number)) {
+        if ((importedTexts.size || app.regionEditor.size) && !app.plainReplacementLayoutCache.has(number)) {
           const sourceDoc = app.pdfDoc;
           app.getPlainReplacementLayouts(number).then(() => app.prepareReplacementParagraphFlow(number)).then(() => { if (app.pdfDoc === sourceDoc) applyImportedTexts(number); }).catch(error => console.warn('替换文字宽度计算失败:', error));
         }
@@ -229,11 +234,11 @@ const applyImportedTexts = (pageNum,options={}) => {
               rec.originalFontName ||= app.getLoadedPdfFont(rec.pageNum, rec.fontName)?.name || '';
               const sourceText = rec._initialText == null ? rec.mergedText : rec._initialText;
               const previousImportedFontFamily = rec.importedFontFamily || '';
-              rec.importedFontFamily = newText === sourceText && !app.fontSettings.enabled && !app.regionEditor.has(rec.dataId) ? '' : app.getReplacementFontFamily(newText, rec.fontFamily, rec.originalFontName, app.getLoadedPdfFont(rec.pageNum, rec.fontName),rec.fontWeight);
+              rec.importedFontFamily = newText === sourceText && !app.regionEditor.has(rec.dataId) ? '' : app.getReplacementFontFamily(newText, rec.fontFamily, rec.originalFontName, app.getLoadedPdfFont(rec.pageNum, rec.fontName),rec.fontWeight);
               if (rec.replacementCompact) rec.importedFontFamily = rec.replacementCompact.family;
               el.style.fontFamily = rec.importedFontFamily || rec.fontFamily;
-              el.style.fontWeight = newText === sourceText && !app.fontSettings.enabled && !app.regionEditor.has(rec.dataId) ? rec.fontWeight : '400';
-              el.style.fontStyle = newText === sourceText && !app.fontSettings.enabled && !app.regionEditor.has(rec.dataId) ? rec.fontStyle || 'normal' : 'normal';
+              el.style.fontWeight = newText === sourceText && !app.regionEditor.has(rec.dataId) ? rec.fontWeight : '400';
+              el.style.fontStyle = newText === sourceText && !app.regionEditor.has(rec.dataId) ? rec.fontStyle || 'normal' : 'normal';
               const naturalLatin = newText !== sourceText && (newText.match(/[A-Za-z]/g) || []).length > (newText.match(/[\u3400-\u9fff]/g) || []).length;
               el.style.letterSpacing = naturalLatin ? '0px' : '';el.style.wordSpacing = naturalLatin ? '0px' : '';el.style.fontKerning = naturalLatin ? 'none' : '';el.style.fontVariantLigatures = naturalLatin ? 'none' : '';
               el.style.color = rec.fontColor;
@@ -262,7 +267,7 @@ const applyImportedTexts = (pageNum,options={}) => {
         }
       });
       const total = changed + applyAnnotationImportedTexts(pageNum);
-      if (!options.deferBackground&&(importedTexts.size || app.fontSettings.enabled || app.regionEditor.size)) app.refreshImportedPageBackgrounds(pageNum).catch(err => console.warn('替换底图更新失败:', err));
+      if (!options.deferBackground&&(importedTexts.size || app.regionEditor.size)) app.refreshImportedPageBackgrounds(pageNum).catch(err => console.warn('替换底图更新失败:', err));
       return total;
     };
 
@@ -314,6 +319,15 @@ app.jsonFileInput.addEventListener('change', async e => {
           if (app.pdfDoc!==sourceDoc||sequence !== jsonImportSequence) return;
           const data = JSON.parse(String(reader.result).replace(/^\uFEFF/, ''));
           const segments = Array.isArray(data) ? data : Array.isArray(data.segments) ? data.segments : Object.entries(data).filter(([id]) => /^p\d+-/.test(id)).map(([id, text]) => ({ id, text }));
+          const outlineRows = segments.filter(row => row?.isOutline === true);
+          const pageRows = segments.filter(row => row && row.isOutline !== true);
+          const outlineChanges = outlineRows.length ? await app.outline.prepareTranslations(outlineRows) : new Map();
+          if (app.pdfDoc !== sourceDoc || sequence !== jsonImportSequence) return;
+          if (!pageRows.length && outlineRows.length) {
+            const count = app.outline.applyTranslations(outlineChanges);
+            app.setStatus(`📥 已导入 JSON · 更新 ${count} 条大纲`);
+            return;
+          }
           // 确认前不写入文本映射、不修改合并状态，也不开始或清空历史队列。
           hideImportLoading();
           const selection=await app.fontSettings.choose();
@@ -326,7 +340,7 @@ app.jsonFileInput.addEventListener('change', async e => {
           app.mergeApi.mergeSelectRect=null;
           mutated=true;
           importedTexts = new Map();
-          const normalized = await normalizeImportedSegments(segments, data.idScheme);
+          const normalized = await normalizeImportedSegments(pageRows, data.idScheme);
           if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
           for (const seg of normalized.segments) {
             if (seg && seg.id != null) {
@@ -353,11 +367,12 @@ app.jsonFileInput.addEventListener('change', async e => {
             const text=importedTexts.get(record.dataId);
             if(record.mergedText!==text){record.mergedText=text;count++;}
           }
+          const outlineCount = app.outline.applyTranslations(outlineChanges);
           app.mergeApi.unmergeLocked = true;
           committed=true;
           let previewError=null;
           try{await app.refreshImportedPageBackgrounds();await app.sessionApi.waitForPage();}catch(error){previewError=error;console.warn('PDF预览未更新，JSON替换结果已保留:',error);}
-          if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.setStatus(`📥 已导入 JSON · 更新 ${count} 处文本${app.fontSettings.enabled?' · 字体已应用到全部页面':''}${previewError?'（PDF预览未完成）':''}`);
+          if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.setStatus(`📥 已导入 JSON · 更新 ${count} 处文本${outlineCount ? ` · 更新 ${outlineCount} 条大纲` : ''}${app.fontSettings.enabled?' · 字体仅应用于修改区域':''}${previewError?'（PDF预览未完成）':''}`);
         } catch (err) {
           if (app.pdfDoc === sourceDoc && sequence === jsonImportSequence) {
             if(mutated){
@@ -490,7 +505,7 @@ const getDirectoryLinkGeometry = row => {
         ? importedTexts.get(owner.id)??owner.record.mergedText
         : app.joinMergedTextParts(row.sourceItems.map(({item,index})=>importedTexts.get(`p${number}-${index}`)??item.str));
       const sourceChanged=text!==row.text;
-      if(!sourceChanged&&!app.fontSettings.enabled&&!row.sourceItems.some(({index})=>app.regionEditor.has(`p${number}-${index}`)))return null;
+      if(!sourceChanged&&!row.sourceItems.some(({index})=>app.regionEditor.has(`p${number}-${index}`)))return null;
       const layouts=app.plainReplacementLayoutCache.get(number)?.layouts;
       const fixed=layouts?.get(row.id)||(row.sourceItems.length===1&&(layouts?.get(owner?.id)||layouts?.get(`p${number}-${row.sourceItems[0].index}`)));
       let start=fixed?.x??row.bounds.x,contentWidth=fixed?.contentWidth;

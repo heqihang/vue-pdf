@@ -28,6 +28,13 @@
     records(state.merges);
     const pairs=(values,check)=>{const ids=new Set();for(const row of array(values)){if(!Array.isArray(row)||row.length!==2||!validId(row[0],state.pageCount)||ids.has(row[0])||!check(row[1]))fail();ids.add(row[0]);}};
     pairs(state.texts,value=>typeof value==='string');
+    if(state.outlineTexts!==undefined){
+      const ids=new Set();
+      for(const pair of array(state.outlineTexts)){
+        if(!Array.isArray(pair)||pair.length!==2||typeof pair[0]!=='string'||!/^outline(?:-[1-9]\d*)+$/.test(pair[0])||ids.has(pair[0])||typeof pair[1]!=='string')fail();
+        ids.add(pair[0]);
+      }
+    }
     if(!state.regions)fail();
     pairs(state.regions.overrides,value=>{
       if(!value||typeof value!=='object')return false;
@@ -120,7 +127,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       await settleHistoryPage(app,app.scope);
       if(doc!==app.pdfDoc)throw new Error('PDF 已切换');
       await app.pageTextLayerRefreshTasks.get(number);
-      if(app.importedTexts.size||app.fontSettings.enabled||app.regionEditor.size)await app.refreshImportedPageBackgrounds(number);
+      if(app.importedTexts.size||app.regionEditor.size)await app.refreshImportedPageBackgrounds(number);
       app.regionEditor.refresh();app.overflowApi.scan();
       await afterHistoryPaint(app.scope);
     };
@@ -155,6 +162,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         merges:app.mergeRecords.map(copyRecord),texts:[...app.importedTexts],regions:app.regionEditor.snapshot(),fonts:app.fontSettings.snapshot(),locked:app.mergeApi.unmergeLocked,
         page,zoom:app.currentZoom,scroll:rect?{x:(container.left-rect.left)/(rect.width||1),y:(container.top-rect.top)/(rect.height||1)}:null,
         boundaries:app.viewerContainer.classList.contains('show-span-boundaries'),mergeMode:app.mergeMode,unmergeMode:app.unmergeMode};
+      if(clone)state.outlineTexts=app.outline.snapshotTranslations();
       return clone?JSON.parse(JSON.stringify(state)):state;
     };
     const captureHistory=()=>{
@@ -216,13 +224,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const apply=async({state,pdf},showBoundaries=!!state.boundaries,firstPage=false)=>{
       await app.loadPdf(pdf.slice(0),state.fileName,undefined,{quiet:replaying});
       if(!app.pdfDoc||app.pdfDoc.numPages!==state.pageCount)throw new Error('保存文件中的 PDF 与进度不匹配。');
+      app.outline.applyTranslations(new Map(state.outlineTexts || []));
       app.mergeRecords=state.merges.map(copyRecord);app.mergeRecordSerial=0;
       // 被吸收的旧合并也保留编号，后续取消合并再合并不会出现重复 ID。
       const serial=records=>{for(const record of records){app.mergeRecordSerial=Math.max(app.mergeRecordSerial,Number(/-m(\d+)$/.exec(record.dataId)?.[1])||0);serial(record.absorbedMergeRecords||[]);}};serial(app.mergeRecords);
       app.importedTexts=new Map(state.texts);app.fontSettings.restore(state.fonts);app.regionEditor.restore(state.regions);
       app.mergeApi.unmergeLocked=state.locked;app.applyZoom(state.zoom);
       await rebindFonts(app.mergeRecords);
-      const edited=app.importedTexts.size||app.fontSettings.enabled||app.regionEditor.size;
+      const edited=app.importedTexts.size||app.regionEditor.size;
       if(edited){app.invalidateImportedBackground();await app.prepareImportedReplacementLayouts();}
       app.refreshMergeCovers();app.assignContentDataIds();
       if(edited){app.applyImportedTexts();await app.refreshImportedPageBackgrounds();}
@@ -280,7 +289,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         serial(app.mergeRecords);
       }
       app.regionResize.reset();app.regionEditor.restore(state.regions);
-      const edited=app.importedTexts.size||app.fontSettings.enabled||app.regionEditor.size||oldRegions.overrides.length;
+      const edited=app.importedTexts.size||app.regionEditor.size||oldRegions.overrides.length;
       for(const pageNum of pages){
         if(doc!==app.pdfDoc)throw new Error('PDF 已切换');
         if(edited){
@@ -330,7 +339,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return run(async()=>{
       await app.yieldPdfUi();const blob=encode(capture(),app.pdfBuffer),url=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=url;link.download=`${app.currentFileName.replace(/\.pdf$/i,'')||'document'}_合并进度.pdfmerge`;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
-      app.setStatus('已保存全部页面的合并及编辑进度。刷新后点击“恢复页面”上传此文件即可继续。');
+      app.setStatus('已保存全部页面的合并、编辑进度及文档大纲。刷新后点击“恢复页面”上传此文件即可继续。');
     });
     };
     const restoreFile=async file=>{
@@ -370,7 +379,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           // Rebuild the original text layer so removed spans and imported
           // drawing layers cannot leak into the restored revision.
           if(canRestoreInPlace(state))await restoreInPlace(state);
-          else await apply({state,pdf});
+          else await apply({state:{...state,outlineTexts:previous.outlineTexts},pdf});
           await waitForPage();
           from.pop();to.push(entry);
           app.setStatus((undo?'已撤销：':'已重做：')+entry.label);

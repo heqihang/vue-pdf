@@ -1,3 +1,4 @@
+import { createPdfOutline } from './pdf-outline.js'
 import { PDFCellText } from './pdf-cell-text.js'
 import { createDomScope } from '@/utils/dom-scope.js'
 import { pdfjsLib, pdfjsViewer, pdfResourceBase } from '@/services/pdf-runtime.js'
@@ -33,6 +34,8 @@ let jsonApi;
 const byId = id => scope.byId(id);
 
 const viewerContainer = byId('viewerContainer');
+
+const outline = createPdfOutline({ document, toggle: byId('pdfOutlineToggle'), panel: byId('pdfOutline'), viewer: viewerContainer });
 
 const viewerDiv = byId('viewer');
 
@@ -238,7 +241,7 @@ const recreateViewer = () => {
       eventBus.on('pagerendered', evt => {
         app.assignContentDataIds(evt.pageNumber);
         app.importedBackgroundRenders.delete(evt.pageNumber);
-        if (app.importedTexts.size || app.fontSettings.enabled || app.regionEditor.size) app.refreshImportedPageBackgrounds(evt.pageNumber).catch(err => console.warn('替换底图更新失败:', err));
+        if (app.importedTexts.size || app.regionEditor.size) app.refreshImportedPageBackgrounds(evt.pageNumber).catch(err => console.warn('替换底图更新失败:', err));
       });
       eventBus.on('annotationlayerrendered', evt => {
         const number = evt.pageNumber, sourceDoc = pdfDoc;
@@ -247,7 +250,7 @@ const recreateViewer = () => {
         app.getPageAnnotationTexts(number).then(() => {
           if (sourceDoc !== pdfDoc) return;
           app.assignContentDataIds(number);
-          if (app.importedTexts.size || app.fontSettings.enabled || app.regionEditor.size) app.applyImportedTexts(number);
+          if (app.importedTexts.size || app.regionEditor.size) app.applyImportedTexts(number);
         }).catch(error => console.warn('注释元素更新失败:', error));
       });
       // 监听页面切换，更新页码显示（输入框聚焦时不覆盖用户正在输入的内容）
@@ -272,7 +275,7 @@ const recreateViewer = () => {
           // 合并覆盖层移除原始 span 后，重新对齐到 PDF 的稳定来源序号。
           await app.reconcilePageSourceDataIds(pageNum);
           await app.getPageAnnotationTexts(pageNum);
-          if (app.importedTexts.size > 0 || app.fontSettings.enabled || app.regionEditor.size) app.applyImportedTexts(pageNum);
+          if (app.importedTexts.size > 0 || app.regionEditor.size) app.applyImportedTexts(pageNum);
         })();
         pageTextLayerRefreshTasks.set(pageNum, refreshTask);
         refreshTask.catch(err => {
@@ -405,9 +408,11 @@ const loadPdf = async (buffer, name, requestId, {quiet=false}={}) => {
         setSpanBoundariesVisible(true);
 
         // 显示工具栏操作区
+        outline.setDocument(pdfDoc, activeLinkService);
         toolbarActions.classList.add('show');
         emptyDiv.style.display = 'none';
         fileNameEl.textContent = name;
+        fileNameEl.title = name;
         fileInfo.classList.add('show');
         // 显示页码导航
         pageTotal.textContent = pdfDoc.numPages;
@@ -429,6 +434,7 @@ const loadPdf = async (buffer, name, requestId, {quiet=false}={}) => {
 
 const reset = options => {
       options = options || {};
+      outline.setDocument(null);
       sessionApi.resetHistory();
       if (!options.preserveLoadRequest) loadRequestId++;
       const previousLoadingTask = pdfLoadingTask;
@@ -448,6 +454,7 @@ const reset = options => {
         emptyDiv.style.display = 'flex';
         fileInfo.classList.remove('show');
         fileNameEl.textContent = '';
+        fileNameEl.removeAttribute('title');
         // 隐藏工具栏操作区
         toolbarActions.classList.remove('show');
         // 隐藏页码导航
@@ -610,7 +617,7 @@ window.addEventListener('resize', () => {
         if (pdfViewer) pdfViewer.update();
       }, 150);
     });
-const app={ scope, fontPrograms, ensureFontPrograms, get boundaries(){ return boundariesApi; },get pageTextContentCache(){return contentApi?.pageTextContentCache;},
+const app={outline, scope, fontPrograms, ensureFontPrograms, get boundaries(){ return boundariesApi; },get pageTextContentCache(){return contentApi?.pageTextContentCache;},
 get pageSourceCoverCache(){return contentApi?.pageSourceCoverCache;},
 get pageTextItemCache(){return contentApi?.pageTextItemCache;},
 get pageAnnotationTextCache(){return jsonApi?.pageAnnotationTextCache;},

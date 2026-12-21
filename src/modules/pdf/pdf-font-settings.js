@@ -13,7 +13,7 @@
     dialog.setAttribute('aria-labelledby', 'pdfFontTitle');
     dialog.innerHTML = `<form method="dialog">
       <h2 id="pdfFontTitle">选择页面字体</h2>
-      <p>确认后执行本次 JSON 替换，并将所选字体应用到所有页面（包括未替换的文字）。取消导入会保留当前状态。</p>
+      <p>确认后仅对实际替换的文字应用所选字体。未修改的文字保留原字体和排版。</p>
       <label>中文<select name="chinese" aria-label="中文字体"></select></label>
       <label>其他字符<select name="other" aria-label="其他字符字体"></select></label>
       <p class="font-hint">其他字符包括非中文的字母、数字、标点及符号。保留原字号和固定区域；超出区域仍以省略号和红框提示。缺字时使用备用字库。</p>
