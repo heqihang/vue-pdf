@@ -458,10 +458,10 @@ const isPdfPointInsideAnyBox = (x, y, boxes) => {
       return false;
     };
 
-const removeCoveredTextBlocksFromStream = (source, boxes, fonts = new Map(), capture = false) => {
+const removeCoveredTextBlocksFromStream = (source, boxes, fonts = new Map(), capture = false, initialMatrix = [1, 0, 0, 1, 0, 0], rewriteForm) => {
       const tokens = scanPdfContentTokens(source);
       if (tokens.some(token => token.type === 'word' && token.value === 'BI')) return { source, removed: 0 };
-      let operands = [], matrix = [1, 0, 0, 1, 0, 0], textMatrix = matrix.slice(), lineMatrix = matrix.slice();
+      let operands = [], matrix = initialMatrix.slice(), textMatrix = [1, 0, 0, 1, 0, 0], lineMatrix = textMatrix.slice();
       let inText = false, leading = 0, currentPositionKnown = true;
       let fontName = '', fontSize = 0, horizontalScale = 1, charSpacing = 0, wordSpacing = 0;
       let fill = '0 g', stroke = '0 G', renderMode = 0, strokeWidth = 1, rise = 0;
@@ -473,6 +473,10 @@ const removeCoveredTextBlocksFromStream = (source, boxes, fonts = new Map(), cap
         if (op === 'q') stack.push({ matrix: matrix.slice(), fontName, fontSize, horizontalScale, charSpacing, wordSpacing, leading, fill, stroke, renderMode, strokeWidth, rise });
         else if (op === 'Q') { const saved = stack.pop();if (saved) ({ matrix, fontName, fontSize, horizontalScale, charSpacing, wordSpacing, leading, fill, stroke, renderMode, strokeWidth, rise } = saved); }
         else if (op === 'cm' && nums.length >= 6) matrix = multiplyPdfMatrix(matrix, nums.slice(-6));
+        else if (!inText && op === 'Do' && rewriteForm && operands.length === 1 && operands[0].type === 'name') {
+          const replacement = rewriteForm(operands[0].value, matrix);
+          if (replacement) ranges.push({start:operands[0].start,end:token.end,replacement:`${replacement} Do`});
+        }
         else if (['g', 'rg', 'k'].includes(op)) fill = `${nums.join(' ')} ${op}`;
         else if (['G', 'RG', 'K'].includes(op)) stroke = `${nums.join(' ')} ${op}`;
         else if (op === 'w') strokeWidth = nums.at(-1) ?? 1;
@@ -539,28 +543,48 @@ const removeUnderlyingPdfText = (pdfLibDoc, page, boxes, fontCache = new Map(), 
       if (!boxes.length || !PDFLib.decodePDFRawStream || !PDFLib.PDFName) return 0;
       const contents = page.node.Contents();
       if (!contents) return 0;
-      const fonts = new Map();
-      const resources = pdfLibDoc.context.lookup(page.node.Resources()?.get(PDFLib.PDFName.of('Font')));
-      for (const [key, ref] of resources?.entries?.() || []) {
-        try {
-          const name = pdfLibDoc.context.lookup(ref).get(PDFLib.PDFName.of('BaseFont'))?.decodeText?.();
-          // 原指令的字节只能用该资源自己的编码解释；同族字体不能代替。
-          const font = app.getOriginalPdfFont(pdfLibDoc, page, fontCache, name, '', ref);
-          if (font) fonts.set(String(key), font);
-        } catch (err) { /* 无可用字宽时保守处理已显式定位的文本。 */
+      const context = pdfLibDoc.context, name = PDFLib.PDFName.of;
+      const resources = page.node.Resources();
+      const readFonts = resourceDict => {
+        const fonts = new Map(), fontDict = context.lookup(resourceDict?.get(name('Font')));
+        for (const [key, ref] of fontDict?.entries?.() || []) {
+          try {
+            const fontName = context.lookup(ref).get(name('BaseFont'))?.decodeText?.();
+            const font = app.getOriginalPdfFont(pdfLibDoc, page, fontCache, fontName, '', ref);
+            if (font) fonts.set(String(key), font);
+          } catch { /* Preserve the existing conservative handling of unknown widths. */ }
         }
-      }
+        return fonts;
+      };
+      const fonts = readFonts(resources);
+      const forms = !captureOnly && context.lookup(resources?.get(name('XObject')));
+      const rewriteForm = forms?.get ? (key, matrix) => {
+        try {
+          const form = context.lookup(forms.get(name(key.slice(1))));
+          if (String(form?.dict?.get(name('Subtype'))) !== '/Form') return null;
+          const formMatrix = context.lookup(form.dict.get(name('Matrix')))?.asArray?.().map(v=>v.asNumber?.()) || [1,0,0,1,0,0];
+          if (formMatrix.length!==6 || !formMatrix.every(Number.isFinite)) return null;
+          const formResources=context.lookup(form.dict.get(name('Resources')));
+          const formSource=pdfBytesToBinaryString(PDFLib.decodePDFRawStream(form).decode());
+          const result=removeCoveredTextBlocksFromStream(formSource,boxes,formResources?readFonts(formResources):fonts,false,multiplyPdfMatrix(matrix,formMatrix));
+          if(!result.removed)return null;
+          // Repoint only this invocation: a form can also be used by other rows or pages.
+          const copy=context.flateStream(pdfBinaryStringToBytes(result.source));
+          for(const [k,v] of form.dict.entries())if(!['/Length','/Filter','/DecodeParms'].includes(String(k)))copy.dict.set(k,v);
+          return String(page.node.newXObject('EditedForm',context.register(copy)));
+        } catch { return null; }
+      } : undefined;
       // /Contents 数组是同一段连续指令，流边界可能落在 BT、Tf 或 TJ 内。
       // 合并解码后再解析，保留跨流的操作数、文字矩阵及图形状态。
       const isArray = typeof contents.size === 'function' && typeof contents.get === 'function';
       try {
         const entries = isArray ? Array.from({ length: contents.size() }, (_, i) => contents.get(i)) : [contents];
         const source = entries.map(entry => pdfBytesToBinaryString(PDFLib.decodePDFRawStream(pdfLibDoc.context.lookup(entry)).decode())).join('\n');
-        const result = removeCoveredTextBlocksFromStream(source, boxes, fonts, captureOnly);
+        const result = removeCoveredTextBlocksFromStream(source, boxes, fonts, captureOnly, undefined, rewriteForm);
         if (captureOnly) return result.replay || '';
         if (!result.removed) return 0;
         const ref = pdfLibDoc.context.register(pdfLibDoc.context.flateStream(pdfBinaryStringToBytes(result.source)));
-        page.node.set(PDFLib.PDFName.of('Contents'), ref);
+        page.node.set(PDFLib.PDFName.of('Contents'), pdfLibDoc.context.obj([ref]));
         return result.removed;
       } catch (err) {
         console.warn('移除替换区域旧文字失败，保留原内容:', err);
