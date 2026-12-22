@@ -925,7 +925,12 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
           items.forEach((item, position) => {
             const previous = items[position - 1];
             const code = /^([A-Z][A-Z0-9_]*)=/.exec(item.text);
-            const brokenCode = code && /[A-Z]{12,}$/.test(previous?.text || '') && code[1].length <= 10 || code && code[1].length <= 3 && /[A-Z]{4,}$/.test(previous?.text || '');
+            const previousText = previous?.text || '';
+            const tail = /[A-Z]+$/.exec(previousText);
+            // FISH=FISH 的末尾是已赋值的文本，不能当作下一行编码的前缀。
+            const tailIsAssignedValue = tail && /=\s*$/.test(previousText.slice(0, tail.index));
+            const brokenCode = code && tail && !tailIsAssignedValue
+              && (tail[0].length >= 12 && code[1].length <= 10 || tail[0].length >= 4 && code[1].length <= 3);
             const newCodePrefix = /^[A-Z]{10,}$/.test(item.text) && !/=/.test(item.text) && !/^[A-Z]{10,}$/.test(previous?.text || '');
             const separateIdentifier = /^[A-Z][A-Z0-9_]*\([A-Z][A-Z0-9_]*\)$|^\$\d+(?:\.\d+)?$/.test(item.text);
             // 一行可能以跨行值的尾部开始，随后已进入另一条编码。
