@@ -237,11 +237,11 @@
             content:"";
             position:absolute;
             pointer-events:none;
-            left:var(--span-boundary-left,0%);
+            left:calc(var(--span-boundary-left,0%) - var(--glyph-frame-left,0px));
             /* 仅把顶部装饰边框外扩 2px，不挪动文字或改变 PDF 排版框。 */
-            top:var(--span-boundary-top,-2px);
-            width:var(--span-boundary-width,100%);
-            height:calc(100% - var(--span-boundary-top,-2px));
+            top:calc(var(--span-boundary-top,-2px) - var(--glyph-frame-top,0px));
+            width:calc(var(--span-boundary-width,100%) + var(--glyph-frame-left,0px) + var(--glyph-frame-right,0px));
+            height:calc(100% - var(--span-boundary-top,-2px) + var(--glyph-frame-top,0px) + var(--glyph-frame-bottom,0px));
             box-sizing:border-box;
             border:1px solid var(--region-frame-color,#2563eb);
             outline:none;
@@ -874,14 +874,6 @@
 }
 .pdf-outline[hidden], .pdf-outline ul[hidden] { display: none; }
 .viewerContainer.pdf-outline-open { left: min(280px, 46vw); }
-.pdf-outline-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 8px 12px;
-    border-bottom: 1px solid #475569;
-}
-.pdf-outline-header h2 { margin: 0; font-size: 14px; }
 .pdf-outline-content { overflow: auto; overscroll-behavior: contain; padding: 6px; }
 .pdf-outline-content ul { list-style: none; margin: 0; padding: 0; }
 .pdf-outline-content li > ul { padding-inline-start: 14px; }
@@ -892,4 +884,5 @@
 .pdf-outline-label { flex: 1; min-width: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 8px; }
 .pdf-outline button:hover, .pdf-outline [aria-current] { background: #3a5271; }
 .pdf-outline-error:not(:empty), .pdf-outline-content p { font-size: 13px; padding: 8px; }
+#pdfOutlineToggle[hidden] { display: none; }
 #pdfOutlineToggle[aria-expanded="true"] { background: #3a5271; }

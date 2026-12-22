@@ -254,7 +254,11 @@ const recreateViewer = () => {
         }).catch(error => console.warn('注释元素更新失败:', error));
       });
       // 监听页面切换，更新页码显示（输入框聚焦时不覆盖用户正在输入的内容）
+      eventBus.on('updateviewarea', evt => {
+        if (evt.source === pdfViewer) outline.setViewLocation(evt.location);
+      });
       eventBus.on('pagechanging', evt => {
+        outline.setPage(evt.pageNumber);
         if (evt.pageNumber && document.activeElement !== pageInput) {
           pageInput.value = evt.pageNumber;
         }
@@ -408,7 +412,7 @@ const loadPdf = async (buffer, name, requestId, {quiet=false}={}) => {
         setSpanBoundariesVisible(true);
 
         // 显示工具栏操作区
-        outline.setDocument(pdfDoc, activeLinkService);
+        outline.setDocument(pdfDoc, activeLinkService, activeViewer.currentPageNumber);
         toolbarActions.classList.add('show');
         emptyDiv.style.display = 'none';
         fileNameEl.textContent = name;

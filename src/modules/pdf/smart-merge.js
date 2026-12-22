@@ -928,7 +928,11 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
             const brokenCode = code && /[A-Z]{12,}$/.test(previous?.text || '') && code[1].length <= 10 || code && code[1].length <= 3 && /[A-Z]{4,}$/.test(previous?.text || '');
             const newCodePrefix = /^[A-Z]{10,}$/.test(item.text) && !/=/.test(item.text) && !/^[A-Z]{10,}$/.test(previous?.text || '');
             const separateIdentifier = /^[A-Z][A-Z0-9_]*\([A-Z][A-Z0-9_]*\)$|^\$\d+(?:\.\d+)?$/.test(item.text);
-            if (position && (code && !brokenCode || newCodePrefix || separateIdentifier || item.structuredIndependent)) part++;
+            // 一行可能以跨行值的尾部开始，随后已进入另一条编码。
+            const trailingValueThenNewCode = /\b[A-Z][A-Z0-9_]*\s*=/.test(previous?.text || '')
+              && /^\p{Script=Han}$/u.test((previous?.text || '').slice(-1))
+              && /^[A-Z][A-Z0-9-]*\s+[A-Z][A-Z0-9_]*\s*=/.test(item.text);
+            if (position && (code && !brokenCode || trailingValueThenNewCode || newCodePrefix || separateIdentifier || item.structuredIndependent)) part++;
             item.structuredCell = item.tableCell = `hs-blue-${index}-part-${part}`;
           });
         });
@@ -1768,6 +1772,12 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
     const shouldSkipSmartParagraph = (paragraph, pageNum) => {
       if (!paragraph || !paragraph.lines) return true;
       if (paragraph.lines.some(line => line.structuredCell?.startsWith('directory-entry-'))) return true;
+      // 表单字符格的两行是独立的输入占位，不按正文段落合并。
+      if (paragraph.lines.some(line => {
+        const value = (line.text || '').replace(/\s+/g, '');
+        return /^[|｜│_＿]+$/u.test(value) && (value.match(/[|｜│]/gu) || []).length >= 3
+          && /[_＿]/u.test(value);
+      })) return true;
       const text = paragraph.lines.map(line => line.text || '').join(' ').replace(/\s+/g, ' ').trim();
       if (!text) return true;
       if (smartMergeDocumentProfile === 'shr-drug-batch-table' && (isShrBatchCodeList(text) || isShrBatchSpecification(text) && (paragraph.lines.some(line => line.tableCell?.endsWith('-column-4')) || paragraph.lines.filter(line => startsShrBatchSpecification(line.text)).length > 1))) return true;

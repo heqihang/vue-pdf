@@ -146,7 +146,7 @@ const buildJsonSegmentsForPage = async (pageNum,{replacementState=false,onlyRepl
         id: row.id,
         page: row.page,
         text: row.text,
-        canBeTranslated: true,
+        element: 'content',
         ...(replacementState?{replaced:row.text!==row._originalText}:{})
       }));
     };
@@ -175,12 +175,17 @@ app.exportJsonBtn.addEventListener('click', async () => {
         const outlineSegments = await app.outline.segments();
         if (app.pdfDoc !== sourceDoc) return;
         for (const entry of outlineSegments) segments.push(entry);
+        // Compare exported text verbatim across both content and bookmarks.
+        const firstIdByText = new Map();
+        for (const entry of segments) {
+          entry.rep = firstIdByText.get(entry.text) ?? '';
+          if (entry.rep === '') firstIdByText.set(entry.text, entry.id);
+        }
         const sourcePdfFingerprint = await getSourceFingerprint(sourceDoc);
         if (app.pdfDoc !== sourceDoc) return;
         const jsonData = {
           sourcePdfFingerprint,
           fileName: app.currentFileName || 'document.pdf',
-          canBeTranslated: true,
           idScheme: 'pdfjs-visible-index-v1',
           totalPages: numPages,
           segmentCount: segments.length,
@@ -355,8 +360,11 @@ app.jsonFileInput.addEventListener('change', async e => {
               return;
             }
           }
-          const outlineRows = segments.filter(row => row?.isOutline === true);
-          const pageRows = segments.filter(row => row && row.isOutline !== true);
+          // New exports use element; legacy files may still carry isOutline.
+          const isBookmark = row => row.element === 'bookmark'
+            || (row.element == null && row.isOutline === true);
+          const outlineRows = segments.filter(row => row && isBookmark(row));
+          const pageRows = segments.filter(row => row && !isBookmark(row));
           const outlineChanges = outlineRows.length ? await app.outline.prepareTranslations(outlineRows) : new Map();
           if (app.pdfDoc !== sourceDoc || sequence !== jsonImportSequence) return;
           if (!pageRows.length && outlineRows.length) {
@@ -734,6 +742,7 @@ const reconcilePageSourceDataIds = async pageNum => {
           index: sourceIndex,
           text: normalizeSourceText(sourceText),
           fontName: _textItem3.fontName || '',
+          advanceEm: _textItem3.width / Math.hypot(_textItem3.transform[0], _textItem3.transform[1]),
           ascent: textStyle?.ascent,
           descent: textStyle?.descent,
           fontFamily: textStyle && textStyle.fontFamily ? textStyle.fontFamily : ''
@@ -794,6 +803,11 @@ const reconcilePageSourceDataIds = async pageNum => {
           candidate.dataset.pdfFontFamily = (escapedLoadedName ? `"${escapedLoadedName}", ` : '') + (matchedSource.fontFamily || 'sans-serif');
         }
         candidate.dataset.pdfFontName = matchedSource.fontName;
+        const advance = matchedSource.advanceEm;
+        if (advance > 0 && Number.isFinite(advance) && candidateText === matchedSource.text) {
+          const value = String(advance);
+          if (candidate.dataset.pdfAdvanceEm !== value) candidate.dataset.pdfAdvanceEm = value;
+        }
         if (Number.isFinite(matchedSource.ascent)) candidate.dataset.pdfFontAscent = String(matchedSource.ascent);
         if (Number.isFinite(matchedSource.descent)) candidate.dataset.pdfFontDescent = String(matchedSource.descent);
         reconciled++;

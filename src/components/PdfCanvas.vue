@@ -9,11 +9,7 @@
         <div class="loading-spinner"></div>
         <div class="loading-text">正在读取文件，请稍候…</div>
     </div>
-    <aside class="pdf-outline" id="pdfOutline" aria-labelledby="pdfOutlineTitle" hidden>
-        <div class="pdf-outline-header">
-            <h2 id="pdfOutlineTitle">文档大纲</h2>
-            <button class="pdf-outline-close" type="button" aria-label="关闭文档大纲">✕</button>
-        </div>
+    <aside class="pdf-outline" id="pdfOutline" aria-label="文档大纲" hidden>
         <div class="pdf-outline-error" role="status"></div>
         <nav class="pdf-outline-content" aria-label="文档书签"></nav>
     </aside>

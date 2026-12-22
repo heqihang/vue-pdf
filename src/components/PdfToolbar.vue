@@ -16,7 +16,7 @@ const emit = defineEmits(['shortcuts'])
         <span class="file-name" id="fileName"></span>
         <button class="clear-btn" id="clearBtn" title="清除">✕</button>
     </div>
-    <button class="toolbar-action-btn" id="pdfOutlineToggle" type="button" aria-controls="pdfOutline" aria-expanded="false" disabled>文档大纲</button>
+    <button class="toolbar-action-btn" id="pdfOutlineToggle" type="button" aria-controls="pdfOutline" aria-expanded="false" hidden disabled>文档大纲</button>
     <div class="toolbar-actions" id="toolbarActions">
         <button class="toolbar-action-btn history-action" id="undoBtn" type="button" disabled title="没有可撤销的操作">上一步<span class="history-count" aria-hidden="true">0</span></button>
         <button class="toolbar-action-btn history-action" id="redoBtn" type="button" disabled title="没有可重做的操作">下一步<span class="history-count" aria-hidden="true">0</span></button>
