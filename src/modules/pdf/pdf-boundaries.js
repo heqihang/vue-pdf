@@ -72,7 +72,50 @@
     // Native text is painted on the PDF canvas. Its embedded glyphs can have
     // a different descent from the browser font used by the invisible text layer.
     const canvasInk = new WeakMap();
-    const refineBottoms = (page, frames) => {
+    const mergeFrameGap = .7;
+    const adjacentMergeEdges = (frame, obstacles) => {
+      let top = -Infinity, bottom = Infinity;
+      const {rect, wanted} = frame;
+      const center = (rect.top + rect.bottom) / 2;
+      for (const box of obstacles) {
+        if (box.right <= wanted.left || box.left >= wanted.right) continue;
+        if (box.bottom <= center) top = Math.max(top, box.bottom + mergeFrameGap);
+        if (box.top >= center) bottom = Math.min(bottom, box.top - mergeFrameGap);
+      }
+      return {top, bottom};
+    };
+    // Clip only the decorative blue stroke if it still intersects a green
+    // frame, including overlaps from the side or an enclosing merge frame.
+    const maskMergeOverlap = (span, bounds, sx, sy, obstacles) => {
+      const layers = [];
+      for (const box of obstacles) {
+        const left=Math.max(bounds.left,box.left-mergeFrameGap);
+        const top=Math.max(bounds.top,box.top-mergeFrameGap);
+        const right=Math.min(bounds.right,box.right+mergeFrameGap);
+        const bottom=Math.min(bounds.bottom,box.bottom+mergeFrameGap);
+        if(right-left < .05 || bottom-top < .05)continue;
+        const px = value => value.toFixed(3)+'px';
+        layers.push(`linear-gradient(#000,#000) ${px((left-bounds.left)/sx)} ${px((top-bounds.top)/sy)} / ${px((right-left)/sx)} ${px((bottom-top)/sy)} no-repeat`);
+      }
+      if(layers.length){
+        const mask=['linear-gradient(#000,#000)',...layers].join(',');
+        const composite=['subtract',...layers.map(()=>'add')].join(',');
+        if(span.style.getPropertyValue('--merge-overlap-mask')!==mask)span.style.setProperty('--merge-overlap-mask',mask);
+        if(span.style.getPropertyValue('--merge-overlap-composite')!==composite)span.style.setProperty('--merge-overlap-composite',composite);
+      }else{
+        span.style.removeProperty('--merge-overlap-mask');
+        span.style.removeProperty('--merge-overlap-composite');
+      }
+    };
+    const getGreenFrames = page => [...page.querySelectorAll('.textLayer span.is-merged:not([data-text-overflow="1"])')]
+      .flatMap(span=>{
+        const rect=span.getBoundingClientRect();
+        if(!(rect.width>0&&rect.height>0))return [];
+        const css=view.getComputedStyle(span);
+        const pad=css.outlineStyle==='none'?0:Math.max(0,(parseFloat(css.outlineWidth)||0)+(parseFloat(css.outlineOffset)||0));
+        return [{left:rect.left-pad,right:rect.right+pad,top:rect.top-pad,bottom:rect.bottom+pad}];
+      });
+    const refineBottoms = (page, frames, obstacles) => {
       const canvas = page.querySelector('.canvasWrapper canvas');
       if (!canvas || !canvas.width || !canvas.height || canvas.width*canvas.height>12000000) return;
       const a = canvas.getBoundingClientRect(), px=canvas.width/a.width, py=canvas.height/a.height;
@@ -91,7 +134,7 @@
         if (!f.valid || !f.originalInk || f.rect.height<7) continue;
         const {rect,wanted}=f;
         const reach=Math.max(2,rect.height*.24);
-        let limit=wanted.bottom+reach;
+        let limit=Math.min(wanted.bottom+reach, adjacentMergeEdges(f, obstacles).bottom);
         for (const other of frames) {
           if (other===f || other.rect.top<rect.top+rect.height*.55 ||
               other.wanted.left>=wanted.right || other.wanted.right<=wanted.left) continue;
@@ -120,7 +163,7 @@
       }
     };
 
-    const applyInkFrames = frames => {
+    const applyInkFrames = (frames, obstacles) => {
       const gap = .7; // CSS 像素；相邻边线不能盖在一起。
       for (const entry of frames) {
         const {span,rect,box,wanted,change,sx,sy,valid} = entry;
@@ -148,6 +191,14 @@
               next.left=Math.max(next.left,cut+gap/2);
             }
           }
+          // Merged text keeps its own border. Reserve that space when drawing
+          // the decoration for adjacent, independent text rows.
+          const edge = adjacentMergeEdges(entry, obstacles);
+          const top = Math.max(next.top, edge.top), bottom = Math.min(next.bottom, edge.bottom);
+          if (bottom - top >= Math.min(6, rect.height * .5)) {
+            next.top = top;
+            next.bottom = bottom;
+          }
           if(next.right-next.left>=Math.min(4,rect.width*.5)){
             change[0]=(box.left-next.left)/sx;change[1]=(next.right-box.right)/sx;
           }
@@ -155,6 +206,11 @@
             change[2]=(box.top-next.top)/sy;change[3]=(next.bottom-box.bottom)/sy;
           }
         }
+        if (valid) maskMergeOverlap(span,{
+          left:box.left-change[0]*sx, right:box.right+change[1]*sx,
+          top:box.top-change[2]*sy, bottom:box.bottom+change[3]*sy
+        },sx,sy,obstacles);
+        else maskMergeOverlap(span,{},1,1,[]);
         props.forEach((side,i)=>{
           const name='--glyph-frame-'+side;
           const extra=Math.abs(change[i])>.05 ? change[i].toFixed(2)+'px' : '';
@@ -167,7 +223,7 @@
 
     const drawingClass='pdf-form-boundary';
     const isPart=span=>span.matches('span[data-id]')&&eligible(span)&&!span.matches('.is-json-replaced,[data-text-overflow="1"]');
-    const scanFormFields=(layer,frames)=>{
+    const scanFormFields=(layer,frames,obstacles)=>{
       const area=layer.getBoundingClientRect();
       if(!area.width||!area.height)return;
       const spans=[...layer.querySelectorAll('span[data-id]')].filter(span=>span.textContent.trim());
@@ -235,6 +291,7 @@
         if(paragraphs.has(group))box.dataset.formParagraph='1';
         Object.assign(box.style,{left:(l-area.left)/area.width*100+'%',top:(t-area.top)/area.height*100+'%',
           width:(r-l)/area.width*100+'%',height:(b-t)/area.height*100+'%'});
+        if(!paragraphs.has(group))maskMergeOverlap(box,{left:l,right:r,top:t,bottom:b},1,1,obstacles);
         layer.append(box);
       }
     };
@@ -259,11 +316,21 @@
           pageFrames.get(page).push(measureInkFrame(span));
         }else if(span.dataset.spanBoundary){
           delete span.dataset.spanBoundary;
+          maskMergeOverlap(span,{},1,1,[]);
           props.forEach(side=>span.style.removeProperty('--glyph-frame-'+side));
         }
       }
-      pageFrames.forEach((frames,page)=>{refineBottoms(page,frames);applyInkFrames(frames);});
-      scope.querySelectorAll('.textLayer').forEach(layer=>scanFormFields(layer,pageFrames.get(layer.closest('.page'))));
+      const obstaclesByPage=new Map();
+      pageFrames.forEach((frames,page)=>{
+        const obstacles=getGreenFrames(page);
+        obstaclesByPage.set(page,obstacles);
+        refineBottoms(page,frames,obstacles);
+        applyInkFrames(frames,obstacles);
+      });
+      scope.querySelectorAll('.textLayer').forEach(layer=>{
+        const page=layer.closest('.page');
+        scanFormFields(layer,pageFrames.get(page),obstaclesByPage.get(page)||[]);
+      });
     };
     const schedule=target=>{
       const element=target?.nodeType===3?target.parentElement:target,page=element?.closest?.('.page');
@@ -275,7 +342,7 @@
       if(change.type==='childList'&&[...change.addedNodes,...change.removedNodes].every(node=>node.classList?.contains(drawingClass)))continue;
       schedule(change.target);
     }});
-    observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','data-merge-span','data-pdf-advance-em']});
+    observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','data-merge-span','data-pdf-advance-em','data-text-overflow','data-source-appearance','data-original-lines']});
     scan();
-    return Object.freeze({refresh:()=>scan(),destroy(){observer.disconnect();clearTimeout(timer);dirty.clear();root.querySelectorAll('.'+drawingClass).forEach(box=>box.remove());root.querySelectorAll('[data-span-boundary],[data-covered-required-star],[data-form-boundary-member]').forEach(span=>{delete span.dataset.spanBoundary;delete span.dataset.coveredRequiredStar;delete span.dataset.formBoundaryMember;props.forEach(side=>span.style.removeProperty('--glyph-frame-'+side));});}});
+    return Object.freeze({refresh:()=>scan(),destroy(){observer.disconnect();clearTimeout(timer);dirty.clear();root.querySelectorAll('.'+drawingClass).forEach(box=>box.remove());root.querySelectorAll('[data-span-boundary],[data-covered-required-star],[data-form-boundary-member]').forEach(span=>{delete span.dataset.spanBoundary;delete span.dataset.coveredRequiredStar;delete span.dataset.formBoundaryMember;maskMergeOverlap(span,{},1,1,[]);props.forEach(side=>span.style.removeProperty('--glyph-frame-'+side));});}});
   }});
