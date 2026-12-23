@@ -44,17 +44,24 @@ const getSafeReplacementRegion = async (pageNum, sources, box, options = {}) => 
         const rules=replacementCellCache.get(pageNum).edges.filter(edge=>edge.bottom-edge.top<.5&&edge.left+x0<=box.x+.5&&edge.right+x0>=originalRight-.5&&Math.abs(edge.top-y0-box.top)<size*4);
         if(rules.length){const nearest=rules.sort((a,b)=>Math.abs(a.top-y0-box.top)-Math.abs(b.top-y0-box.top))[0];left=Math.max(left,nearest.left+x0+.5);right=Math.min(right,nearest.right+x0-.5);}
       }
+      const firstBaseline=Math.max(...sources.map(item=>item.transform[5]));
+      const lastBaseline=Math.min(...sources.map(item=>item.transform[5]));
       for (const other of items) {
         if(own.has(other)||Math.abs(other.transform[1])>.01||Math.abs(other.transform[2])>.01)continue;
         const z=Math.max(1,Math.abs(other.transform[3])),style=content.styles[other.fontName]||{};
         const top=height-other.transform[5]-(style.ascent??.8)*z, end=height-other.transform[5]-(style.descent??-.2)*z;
         const x=other.transform[4],r=x+Math.abs(other.width);
-        if(top<originalBottom-.1&&end>box.top+.1){
-          if(x>box.x+size*.3)right=Math.min(right,x-(options.allowTouch&&x>=originalRight-.2?0:.6));
+        const baseline=other.transform[5],rowTolerance=Math.min(size,z)*.42;
+        // Source glyph boxes can overlap between adjacent visual rows. A later
+        // option is a vertical obstacle, not a new right edge for this field.
+        const beside=baseline>=lastBaseline-rowTolerance&&baseline<=firstBaseline+rowTolerance;
+        if((beside||x>=originalRight-.25||r<=box.x+.1)&&top<originalBottom-.1&&end>box.top+.1){
+          if(x>=originalRight-.25)right=Math.min(right,x-(options.allowTouch?0:.6));
           if(r<=box.x+.1)left=Math.max(left,r+(options.allowTouch&&r<=box.x+.01?0:.6));
         }
-        if(top>=box.top+size*.5&&r>box.x+.1&&x<originalRight-.1)bottom=Math.min(bottom,top-.25);
+        if(baseline<lastBaseline-rowTolerance&&r>box.x+.1&&x<originalRight-.1)bottom=Math.min(bottom,top-.25);
       }
+      if(options.rightOnly)return {...box,width:Math.max(box.width,right-box.x),alignment:'left'};
       const originalCenter=box.x+box.width/2,center=cell?(cell.left+cell.right)/2+x0:(x0+x1)/2;
       const centered=options.expand && Math.abs(originalCenter-center)<size*.3;
       const rightAligned=options.expand&&!centered&&box.x>x0+(x1-x0)*.6&&options.color==='rgb(0, 0, 0)';
@@ -67,6 +74,70 @@ const getSafeReplacementRegion = async (pageNum, sources, box, options = {}) => 
       return {x,top:box.top,width,height:Math.max(0,Math.min(originalBottom,bottom)-box.top),singleLine:!!options.singleLine,alignment};
     };
 
+// JSON imports may grow horizontally only; explicit manual layouts win.
+const fitImportedRight = async (pageNum,sources,frame,text,font,size,leading,options={},inset=0) => {
+      const probe=width=>layoutFixedPdfText(text,font,size,leading,Math.max(0,width-inset),frame.height,options);
+      const initial=probe(frame.width);
+      if(!initial.incomplete)return {...initial,width:frame.width};
+      const safe=await getSafeReplacementRegion(pageNum,sources,frame,{size,rightOnly:true});
+      let maximum=safe.width;
+      const own=new Set(sources),content=await app.getPageTextContent(pageNum),items=content.items.filter(i=>i.str?.trim());
+      // Merged regions can extend past their original component text.
+      for(const record of app.mergeRecords){
+        if(record.pageNum!==pageNum||app.getMergeSourceIndices(record).some(index=>own.has(items[index-1])))continue;
+        const r=record.replacementFixed;
+        const x=r?.x??record.leftPt,top=r?.top??record.topPt,height=r?.height??record.heightPt;
+        if(x>=frame.x+frame.width-.2&&top<frame.top+frame.height-.1&&top+height>frame.top+.1)
+          maximum=Math.min(maximum,Math.max(frame.width,x-frame.x-.6));
+      }
+      if(maximum<=frame.width+.001)return {...initial,width:frame.width};
+      let width=maximum;
+      if(!probe(maximum).incomplete){
+        let low=frame.width,high=maximum;
+        for(let i=0;i<20;i++){const middle=(low+high)/2;if(probe(middle).incomplete)low=middle;else high=middle;}
+        width=Math.min(maximum,high+.01);
+      }
+      return {...probe(width),width,autoExpanded:true};
+    };
+
+// PDF.js positions its transparent text layer with the native font's ascent
+// ratio, measured independently of the replacement font.
+const nativeAscents=new Map();
+const getNativeAscent=(style,size)=>{
+      const family=style.fontFamily||'sans-serif';
+      if(!nativeAscents.has(family)){
+        const ctx=document.createElement('canvas').getContext('2d');
+        if(ctx)ctx.font=`30px ${family}`;
+        const ink=ctx?.measureText(''),a=ink?.fontBoundingBoxAscent,d=Math.abs(ink?.fontBoundingBoxDescent);
+        nativeAscents.set(family,a>0&&Number.isFinite(d)?a/(a+d):.8);
+      }
+      return nativeAscents.get(family)*size;
+    };
+
+// Required markers are native artwork, not translated body text.
+const isRequiredMarkerSource = (item,appearance) => {
+      const rgb=appearance?.rgb;
+      return /^[\s*＊∗]+$/u.test(item?.str||'')&&/[*＊∗]/u.test(item.str)
+        &&rgb?.length>=3&&rgb[0]>=128&&rgb[0]-Math.max(rgb[1],rgb[2])>=75;
+    };
+
+// Form input guides are structural glyphs. A replacement font may have a
+// deeper underscore or wider bar; unchanged guides keep the native artwork.
+const isUnchangedFormGuide = (original,text) => original===text
+      && /[_|¦]/u.test(original) && /^[\s_|¦‐‑–—−-]+$/u.test(original);
+
+const fitUnchangedInkFrame = (frame,metric,text,size,baseline) => {
+      const ink=metric.inkBoundsAtSize?.(text,size);
+      if(!Number.isFinite(ink?.ascent)||!Number.isFinite(ink?.descent))return false;
+      const top=frame.top+baseline-ink.ascent-.1;
+      const bottom=frame.top+baseline+ink.descent+.1;
+      if(top>=frame.top&&bottom<=frame.top+frame.height)return false;
+      const baselineY=frame.top+baseline,originalBottom=frame.top+frame.height;
+      frame.top=Math.max(0,Math.min(frame.top,top));
+      frame.height=Math.max(originalBottom,bottom)-frame.top;
+      return {baselineOffset:baselineY-frame.top};
+    };
+
 const createFixedPlainLayout = async (pageNum,id,text,sources,annotation) => {
       const page=await app.pdfDoc.getPage(pageNum),content=await app.getPageTextContent(pageNum);await page.getOperatorList();
       const item=sources[0],dominant=annotation?.dominantItem||item,style=content.styles[dominant.fontName]||{};
@@ -75,6 +146,10 @@ const createFixedPlainLayout = async (pageNum,id,text,sources,annotation) => {
         :await new Promise(resolve=>page.commonObjs.get(dominant.fontName,resolve));
       app.originalPdfFontObjects.set(dominant.fontName,font);
       const index=content.items.filter(item=>item.str?.trim()).indexOf(dominant)+1,appearance=(await app.getPageSourceAppearances(pageNum)).get(index);
+      if(!annotation&&sources.length===1&&isRequiredMarkerSource(item,appearance))
+        return {id,item,text:item.str,lines:[item.str],preserveRequiredMarker:true,incomplete:false,truncated:false,clipped:false};
+      if(!annotation&&sources.length===1&&!app.regionEditor.has(id)&&isUnchangedFormGuide(item.str,text))
+        return {id,item,text:item.str,lines:[item.str],preserveNativeSource:true,incomplete:false,truncated:false,clipped:false};
       const weight=app.inferFontWeight(font?.name,appearance?.fontWeight||'normal'),fontStyle=font?.italic||/italic|oblique/i.test(font?.name||'')?'italic':'normal';
       const family=app.getReplacementFontFamily(text,style.fontFamily||'serif',font?.name,font,weight);
       const override=app.regionEditor.get(id);
@@ -90,17 +165,34 @@ const createFixedPlainLayout = async (pageNum,id,text,sources,annotation) => {
       const size=Math.max(1,Math.hypot(item.transform[0],item.transform[1]),Math.hypot(item.transform[2],item.transform[3]),Math.abs(item.height||0));
       const ascent=metric.heightAtSize(size,{descender:false}),fontHeight=metric.heightAtSize(size),pageHeight=page.view[3]-page.view[1];
       const singleLine=sources.every(source=>Math.abs(source.transform[5]-item.transform[5])<size*.15),color=annotation?.color||appearance?.color||'rgb(0, 0, 0)';
-      const box=annotation&&!singleLine?{x:annotation.bounds.x,top:pageHeight-annotation.bounds.y-annotation.bounds.height,width:annotation.bounds.width,height:annotation.bounds.height}:{x:Math.min(...sources.map(source=>source.transform[4])),top:pageHeight-item.transform[5]-ascent,width:Math.max(...sources.map(source=>source.transform[4]+source.width))-Math.min(...sources.map(source=>source.transform[4])),height:fontHeight};
-      const region=await getSafeReplacementRegion(pageNum,sources,box,{expand:singleLine,singleLine,size,color,allowTouch:app.fontSettings.enabled&&text===item.str&&!annotation,measured:metric.widthOfTextAtSize(text.replace(/[\r\n]+/g,' '),size)});
+      const box=annotation&&!singleLine?{x:annotation.bounds.x,top:pageHeight-annotation.bounds.y-annotation.bounds.height,width:annotation.bounds.width,height:annotation.bounds.height}:{x:Math.min(...sources.map(source=>source.transform[4])),top:pageHeight-item.transform[5]-ascent,width:Math.max(...sources.map(source=>source.transform[4]+Math.abs(source.width)))-Math.min(...sources.map(source=>source.transform[4])),height:fontHeight};
+      const lockFrame=text!==(annotation?.text??item.str)||(!annotation&&app.importedTexts.has(id));
+      const nativeAscent=getNativeAscent(style,size);
+      const region=lockFrame
+        ? annotation&&!singleLine?box:{...box,top:pageHeight-item.transform[5]-nativeAscent,height:size}
+        : await getSafeReplacementRegion(pageNum,sources,box,{expand:singleLine,singleLine,size,color,allowTouch:app.fontSettings.enabled&&text===item.str&&!annotation,measured:metric.widthOfTextAtSize(text.replace(/[\r\n]+/g,' '),size)});
       const leading=Math.max(size*1.15,fontHeight);
       let displayText=text;
       if(!annotation){
         const previous=content.items.filter(other=>other.str?.trim()&&other!==item&&Math.abs(other.transform[5]-item.transform[5])<size*.15&&other.transform[4]+other.width<=item.transform[4]+.1).sort((a,b)=>b.transform[4]-a.transform[4])[0],prefix=previous?.str.trim();
         if(/^[\d.]+$/.test(prefix||'')&&text.startsWith(prefix)&&/^\s/.test(text.slice(prefix.length))&&item.transform[4]-previous.transform[4]-previous.width<=size*1.5)displayText=text.slice(prefix.length).trimStart();
       }
-      const choice=singleLine&&/^[○◯□☐●■✓✔]/.test(displayText.trimStart());
-      const measureLayout = baselineOffset => layoutFixedPdfText(displayText,metric,size,leading,region.width,region.height,{singleLine,baselineOffset:singleLine?baselineOffset:undefined});
-      let fixed=measureLayout(ascent),choiceTopPadding=0;
+      const circle=lockFrame&&!annotation&&sources.length===1&&/^\s*[○◯◦]/u.test(displayText)?appearance?.choiceGlyph:null;
+      const marker=lockFrame&&!annotation?getRequiredMarker(content.items.filter(i=>i.str?.trim()),sources,await app.getPageSourceAppearances(pageNum),size):null;
+      if(circle)displayText=displayText.replace(/^\s*[○◯◦]\s*/u,'');
+      if(marker)displayText=displayText.replace(/^\s*[*＊∗][ \t]*/u,'');
+      const markerLeftPt=prefixTextStart(marker,circle);
+      const paintInsetLeft=getPaintInset(region,markerLeftPt);
+      const choice=!lockFrame&&singleLine&&/^[○◯□☐●■✓✔]/.test(displayText.trimStart());
+      const measureLayout = baselineOffset => layoutFixedPdfText(displayText,metric,size,leading,region.width-paintInsetLeft,region.height,{singleLine,baselineOffset:singleLine?baselineOffset:undefined,fitInkBaseline:lockFrame});
+      const nativeInkFrame=!override&&text===(annotation?.text??item.str)&&singleLine
+        ?fitUnchangedInkFrame(region,metric,displayText,size,lockFrame?nativeAscent:ascent):false;
+      let fixed=measureLayout(nativeInkFrame?nativeInkFrame.baselineOffset:lockFrame?nativeAscent:ascent),choiceTopPadding=0;
+      if(lockFrame&&!override){
+        fixed=await fitImportedRight(pageNum,sources,region,displayText,metric,size,leading,
+          {singleLine,baselineOffset:singleLine?(nativeInkFrame?nativeInkFrame.baselineOffset:nativeAscent):undefined,fitInkBaseline:true},paintInsetLeft);
+        region.width=fixed.width;
+      }
       if(choice){
         // 只按实际显示的字形留边，避免字体全局高度和原框空白压到相邻选项。
         const ink=metric.inkBoundsAtSize?.(fixed.lines[0]||displayText,size);
@@ -114,7 +206,7 @@ const createFixedPlainLayout = async (pageNum,id,text,sources,annotation) => {
         region.height=Math.max(1,bottom-top);
         fixed=measureLayout(baseline-top);
       }
-      return app.regionEditor.layout(id,displayText,metric,{id,item,text,...region,...fixed,choiceTopPadding,alignment:region.alignment,fontWeight:weight,fontStyle,family,originalFontName:font?.name,color,fontStrokeWidthPt:appearance?.strokeWidth,fixedBounds:true});
+      return app.regionEditor.layout(id,displayText,metric,{id,item,text,...region,...fixed,width:region.width,paintInsetLeft,markerLeftPt,choiceGlyph:circle,choiceTopPadding,alignment:region.alignment,fontWeight:weight,fontStyle,family,originalFontName:font?.name,color,fontStrokeWidthPt:appearance?.strokeWidth,fixedBounds:true,lockFrame,autoInkFrame:!!nativeInkFrame});
     };
 
 const getPlainReplacementLayouts = async pageNum => {
@@ -130,7 +222,7 @@ const getPlainReplacementLayouts = async pageNum => {
           }
           for(const [index,item]of items.entries()){
             const id=`p${pageNum}-${index+1}`;
-            if(excluded.has(index+1)||(!app.regionEditor.has(id)&&(!app.importedTexts.has(id)||app.importedTexts.get(id)===item.str)))continue;
+            if(excluded.has(index+1)||(!app.regionEditor.has(id)&&!app.importedTexts.has(id)))continue;
             entry.layouts.set(id,await createFixedPlainLayout(pageNum,id,app.importedTexts.get(id)??item.str,[item]));
           }
           return entry.layouts;
@@ -177,6 +269,7 @@ const collectPlainImportedEdits = async onlyPage => {
           if (removedIndices.has(sourceIndex)) continue;
           const dataId = `p${pageNum}-${sourceIndex}`;
           const replacementLayout = layouts.get(dataId);
+          if(replacementLayout?.preserveRequiredMarker||replacementLayout?.preserveNativeSource)continue;
           if (!app.importedTexts.has(dataId) && !replacementLayout) continue;
           const newText = replacementLayout?.text ?? app.importedTexts.get(dataId) ?? originalText;
           if (newText === originalText && !replacementLayout) continue;
@@ -391,6 +484,22 @@ const prepareImportedReplacementLayouts = async onlyPage => {
         const content = await app.getPageTextContent(record.pageNum), page = await app.pdfDoc.getPage(record.pageNum);
         await page.getOperatorList();
         const nativeItems = content?.items.filter(item => item.str?.trim()) || [], source = app.getDominantSourceItem(app.getMergeSourceIndices(record).map(index => nativeItems[index - 1]).filter(Boolean), page);
+        // Recover the body size from the native PDF. Old merge records may
+        // have inherited the smaller required-marker font.
+        if(source?.transform){
+          const nativeSize=Math.hypot(source.transform[2],source.transform[3]);
+          if(nativeSize>0)record.fontSizePt=nativeSize;
+        }
+        if(source?.transform){
+          const size=record.fontSizePt;
+          const ys=app.getMergeSourceIndices(record).map(i=>nativeItems[i-1])
+            .filter(item=>item?.transform&&!/^[\s*＊∗]+$/u.test(item.str)&&Math.abs(item.transform[1])+Math.abs(item.transform[2])<.01)
+            .map(item=>item.transform[5]).sort((a,b)=>b-a);
+          const rows=[];
+          for(const y of ys)if(!rows.length||rows.at(-1)-y>size*.45)rows.push(y);
+          const gaps=rows.slice(1).map((y,i)=>rows[i]-y).sort((a,b)=>a-b);
+          record.lineHeightPt=gaps.length?Math.max(size,gaps[Math.floor((gaps.length-1)/2)]):Math.max(size,record.lineHeightPt||0);
+        }
         if (source?.fontName) {
           if (!page.commonObjs.has(source.fontName)) await page.getOperatorList();
           const font = page.commonObjs.get(source.fontName);
@@ -422,12 +531,49 @@ const getReplacementLineHeight = (record, lines, size, preferred) => {
 // 合并框由合并时的坐标确定，后续文本替换不能扩框或推移其他内容。
 const positionReplacementParagraph = record => ({top: record.topPt, height: record.heightPt});
 
+// A marker is part of the original PDF artwork even when its text object
+// was selected into the merge. Reserve a left gutter and keep that object
+// out of text-removal operations, instead of drawing a new black asterisk.
+const getRequiredMarker = (items, sources, appearances, size) => {
+      const first = sources.filter(item=>!/^\s*[*＊∗]\s*$/u.test(item.str))
+        .sort((a,b)=>b.transform[5]-a.transform[5]||a.transform[4]-b.transform[4])[0];
+      if(!first||Math.abs(first.transform[1])>.01||Math.abs(first.transform[2])>.01)return null;
+      let marker=null;
+      items.forEach((item,i)=>{
+        if(!/^\s*[*＊∗]\s*$/u.test(item.str))return;
+        const rgb=appearances.get(i+1)?.rgb;
+        if(!rgb||rgb[0]<128||rgb[0]-Math.max(rgb[1],rgb[2])<75)return;
+        const right=item.transform[4]+Math.abs(item.width);
+        const gap=first.transform[4]-right;
+        if(gap<-.4||gap>size*.55||Math.abs(item.transform[5]-first.transform[5])>size*.22)return;
+        if(!marker||right>marker.right)marker={index:i+1,item,right};
+      });
+      return marker;
+    };
+
+// Keep the native circle on the PDF layer and reserve space for it in the
+// text layout. Asterisk padding is inside the fixed frame.
+const prefixTextStart=(marker,circle)=>marker?marker.right+2.5:circle?circle.right+1.5:undefined;
+const getPaintInset=(frame,start)=>Number.isFinite(start)?Math.max(0,Math.min(frame.width,start-frame.x)):0;
+
 const prepareFixedMergedLayout = async (record, text) => {
       const family = app.getReplacementFontFamily(text, record.fontFamily, record.replacementFontName || record.originalFontName, app.getLoadedPdfFont(record.pageNum, record.fontName), record.fontWeight);
       const font = await app.getReplacementMetrics(record.pageNum, text + '...', family, record.replacementFontName || record.originalFontName, record.fontWeight, record.fontStyle);
       const content=await app.getPageTextContent(record.pageNum),items=content.items.filter(item=>item.str?.trim()),sources=app.getMergeSourceIndices(record).map(index=>items[index-1]).filter(Boolean);
-      const region=await getSafeReplacementRegion(record.pageNum,sources,{x:record.leftPt,top:record.topPt,width:record.widthPt,height:record.heightPt},{size:record.fontSizePt});
-      record.replacementFixed = app.regionEditor.layout(record.dataId,text,font,{...layoutFixedPdfText(text, font, record.fontSizePt, record.lineHeightPt, region.width, region.height), family, x:record.leftPt, top:record.topPt, alignment: record.textAlign});
+      const appearances=await app.getPageSourceAppearances(record.pageNum);
+      const marker=getRequiredMarker(items,sources,appearances,record.fontSizePt);
+      const first=sources.find(item=>item.str?.trim());
+      const circle=/^\s*[○◯◦]/u.test(text)?appearances.get(items.indexOf(first)+1)?.choiceGlyph:null;
+      const displayText=marker?text.replace(/^\s*[*＊∗][ \t]*/u,''):circle?text.replace(/^\s*[○◯◦]\s*/u,''):text;
+      const markerLeftPt=prefixTextStart(marker,circle);
+      const paintInsetLeft=getPaintInset({x:record.leftPt,width:record.widthPt},markerLeftPt);
+      const autoFixed=app.regionEditor.has(record.dataId)?null:await fitImportedRight(record.pageNum,sources,
+        {x:record.leftPt,top:record.topPt,width:record.widthPt,height:record.heightPt},
+        displayText,font,record.fontSizePt,record.lineHeightPt,{markVerticalOverflow:true},paintInsetLeft);
+      record.replacementFixed = app.regionEditor.layout(record.dataId,displayText,font,{
+        ...(autoFixed||layoutFixedPdfText(displayText,font,record.fontSizePt,record.lineHeightPt,record.widthPt-paintInsetLeft,record.heightPt,{markVerticalOverflow:true})),
+        family,x:record.leftPt,top:record.topPt,width:autoFixed?.width??record.widthPt,alignment:record.textAlign,lockFrame:true,paintInsetLeft,markerLeftPt,choiceGlyph:circle,
+        ...(marker?{markerLeftPt,preservedMarkerIndex:marker.index}:{})});
       record.replacementTopPt = record.replacementFixed.top ?? record.topPt;
       record.replacementHeightPt = record.replacementFixed.height;
     };
@@ -437,49 +583,80 @@ const applyPlainImportedText = (el, newText, replacementLayout) => {
       if (!layer) return;
       const layerRect = layer.getBoundingClientRect();
       if (!el.dataset.jsonOriginalLayout) {
-        const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect(), style = getComputedStyle(el), frame = getComputedStyle(el,'::after');
+        const boxWidth=parseFloat(style.width), boxHeight=parseFloat(style.height);
+        const frameOffsets=[frame.left,frame.top,frame.width,frame.height].map(parseFloat);
+        const boundary=frame.content!=='none'&&boxWidth>0&&boxHeight>0&&frameOffsets.every(Number.isFinite)
+          ?frameOffsets.map((value,i)=>value/(i%2?boxHeight:boxWidth)):null;
         el.dataset.jsonOriginalText = el.textContent || '';
         el.dataset.jsonOriginalLayout = JSON.stringify({
-          css: el.getAttribute('style') || '', inlineLeft:el.style.left,inlineTop:el.style.top,transform:el.style.transform,transformOrigin:el.style.transformOrigin, left: (rect.left - layerRect.left) / layerRect.width,
+          boundary, css: el.getAttribute('style') || '', inlineLeft:el.style.left,inlineTop:el.style.top,transform:el.style.transform,transformOrigin:el.style.transformOrigin, left: (rect.left - layerRect.left) / layerRect.width,
           top: (rect.top - layerRect.top) / layerRect.height, width: rect.width / layerRect.width, height: rect.height / layerRect.height,
           size: parseFloat(style.fontSize) / layerRect.width, family: el.dataset.pdfFontFamily || style.fontFamily,
           weight: el.dataset.pdfFontWeight || style.fontWeight, fontStyle: el.dataset.pdfFontStyle || style.fontStyle, letterSpacing: style.letterSpacing
         });
       }
       const original = JSON.parse(el.dataset.jsonOriginalLayout);
+      if(replacementLayout?.preserveRequiredMarker||replacementLayout?.preserveNativeSource){
+        el.dataset.preservedRequiredMarker='1';
+        el.textContent=el.dataset.jsonOriginalText||replacementLayout.text;
+        el.setAttribute('style',original.css);
+        el.classList.remove('is-json-replaced');
+        delete el.dataset.fixedReplacementFrame;delete el.dataset.jsonSingleLine;delete el.dataset.jsonClipped;
+        app.markTextOverflow(el,null);
+        return;
+      }
       el.textContent = replacementLayout?.lines?.join('\n') ?? replacementLayout?.text ?? newText;
       removePlainTextCover(el);el.dataset.jsonLogicalText=newText;
       if (newText === el.dataset.jsonOriginalText && !replacementLayout) {
-        el.setAttribute('style', original.css);el.classList.remove('is-json-replaced');delete el.dataset.jsonSingleLine;delete el.dataset.choiceRow;app.markTextOverflow(el, null);return;
+        el.setAttribute('style', original.css);el.classList.remove('is-json-replaced');delete el.dataset.jsonSingleLine;delete el.dataset.choiceRow;delete el.dataset.fixedReplacementFrame;app.markTextOverflow(el, null);return;
       }
       const size = replacementLayout?.fontSize ? replacementLayout.fontSize*app.getPageScale(Number(layer.closest(".page")?.dataset.pageNumber)) : original.size * layerRect.width, left = original.left * layerRect.width;
       const naturalLatin = newText !== el.dataset.jsonOriginalText && (newText.match(/[A-Za-z]/g) || []).length > (newText.match(/[\u3400-\u9fff]/g) || []).length;
       const pageNumber = Number(layer.closest('.page')?.dataset.pageNumber);
-      const top = replacementLayout?.top != null ? replacementLayout.top * app.getPageScale(pageNumber) : original.top * layerRect.height;
+      const preserveNativeFrame = replacementLayout?.lockFrame && !replacementLayout.autoExpanded && !replacementLayout.autoInkFrame && !app.regionEditor.has(el.dataset.id) && !replacementLayout.id?.includes('-a-');
+      const top = preserveNativeFrame ? original.top * layerRect.height : replacementLayout?.top != null ? replacementLayout.top * app.getPageScale(pageNumber) : original.top * layerRect.height;
       const pageNum = Number(layer.closest('.page')?.dataset.pageNumber);
       const font = app.getLoadedPdfFont(pageNum, el.dataset.pdfFontName || replacementLayout?.item.fontName);
       const family = app.getReplacementFontFamily(newText, original.family, el.dataset.pdfOriginalFontName || font?.name, font, replacementLayout?.fontWeight || original.weight);
       const singleLine = replacementLayout?.singleLine ?? !/[\r\n]/.test(newText);
       const scale = app.getPageScale(pageNum);
       const measured = app.measureReplacementText(newText, font, size, family);
-      const width = replacementLayout ? replacementLayout.width * scale : Math.max(original.width * layerRect.width, measured);
+      const width = preserveNativeFrame ? original.width * layerRect.width : replacementLayout ? replacementLayout.width * scale : Math.max(original.width * layerRect.width, measured);
       const centered = Math.abs(left + original.width * layerRect.width / 2 - layerRect.width / 2) < size * .3;
-      const renderLeft = replacementLayout ? replacementLayout.x * scale : Math.max(0, Math.min(centered ? left + (original.width * layerRect.width - width) / 2 : left, Math.max(0, layerRect.width - width)));
+      const renderLeft = preserveNativeFrame ? left : replacementLayout ? replacementLayout.x * scale : Math.max(0, Math.min(centered ? left + (original.width * layerRect.width - width) / 2 : left, Math.max(0, layerRect.width - width)));
       if (singleLine) el.dataset.jsonSingleLine = '1';
       else delete el.dataset.jsonSingleLine;
-      if(singleLine&&/^[○◯□☐●■✓✔]/.test(newText.trimStart()))el.dataset.choiceRow='1';
+      if(singleLine&&/^[○◯□☐●■✓✔]/.test((preserveNativeFrame?el.dataset.jsonOriginalText:newText).trimStart()))el.dataset.choiceRow='1';
       else delete el.dataset.choiceRow;
       const lineHeight = replacementLayout?.lineHeight ? replacementLayout.lineHeight * scale : size * (parseFloat(el.dataset.pdfFontAscent || '0.8') - parseFloat(el.dataset.pdfFontDescent || '-0.2'));
       el.classList.add('is-json-replaced');
+      if (replacementLayout?.lockFrame) el.dataset.fixedReplacementFrame='1';
+      else delete el.dataset.fixedReplacementFrame;
       const color = replacementLayout?.color || 'rgb(0, 0, 0)';
       if (el.style.setProperty) el.style.setProperty('--replacement-text-color', color);
       else el.style['--replacement-text-color'] = color;
       Object.assign(el.style, {
-        left: `${renderLeft}px`, top: `${top}px`, width: `${width}px`, height: `${replacementLayout?.fixedBounds ? replacementLayout.height*scale : Math.max(original.height * layerRect.height, (replacementLayout?.height || 0) * scale, lineHeight)}px`,
-        minWidth: '0', minHeight: '0', padding: `${Math.max(0,replacementLayout?.choiceTopPadding||0)*scale}px 0 0`, transform: 'none', background: 'transparent',
+        left: `${renderLeft}px`, top: `${top}px`, width: `${width}px`, height: `${preserveNativeFrame ? original.height * layerRect.height : replacementLayout?.fixedBounds ? replacementLayout.height*scale : Math.max(original.height * layerRect.height, (replacementLayout?.height || 0) * scale, lineHeight)}px`,
+        minWidth: '0', minHeight: '0', padding: `${Math.max(0,replacementLayout?.choiceTopPadding||0)*scale}px 0 0 ${(replacementLayout?.paintInsetLeft||0)*scale}px`, transform: 'none', background: 'transparent',
         fontFamily: family, fontWeight: '400', fontStyle: 'normal', fontStretch: 'normal', fontSynthesis: 'none', textDecoration: 'none', textShadow: 'none', textTransform: 'none', letterSpacing: `${(replacementLayout?.letterSpacing || 0)*scale}px`, wordSpacing: `${(replacementLayout?.wordSpacing || 0)*scale}px`, fontKerning: 'none', fontVariantLigatures: 'none',
         fontSize: `${size}px`, lineHeight: `${Math.max(1,lineHeight+2*Math.min(0,replacementLayout?.choiceTopPadding||0)*scale)}px`, color, textAlign: replacementLayout?.alignment || 'left', whiteSpace: singleLine ? 'pre' : 'pre-wrap', overflowWrap: singleLine ? 'normal' : 'anywhere', wordBreak: 'normal'
       });
+      if(preserveNativeFrame&&original.boundary){
+        for(const [i,key] of ['left','top','width','height'].entries())el.style.setProperty('--original-frame-'+key,`${original.boundary[i]*100}%`);
+      }else{
+        for(const key of ['left','top','width','height'])el.style.removeProperty('--original-frame-'+key);
+      }
+      if (replacementLayout?.fixedBounds && singleLine && Number.isFinite(replacementLayout.baselineOffset)) {
+        const baseline=replacementLayout.baselineOffset*scale;
+        const initial=app.getPreviewBaselineOffset(family,size,lineHeight,el.textContent,'400');
+        if(Number.isFinite(initial)){
+          const leading=Math.max(1,Math.min(lineHeight,lineHeight+2*(baseline-initial)));
+          const actual=app.getPreviewBaselineOffset(family,size,leading,el.textContent,'400');
+          el.style.lineHeight=`${leading}px`;
+          el.style.paddingTop=`${Math.max(0,baseline-actual)}px`;
+        }
+      }
       if (!replacementLayout?.fixedBounds && !singleLine) el.style.height = `${Math.max(1, parseFloat(el.style.height), el.scrollHeight)}px`;
       app.markTextOverflow(el, replacementLayout);
       el.dataset.jsonClipped=replacementLayout?.fixedBounds?'1':'';el.style.overflow=replacementLayout?.fixedBounds?'hidden':'visible';
@@ -547,6 +724,12 @@ const layoutFixedPdfText = (text, font, preferredSize, preferredLineHeight, widt
       const wrapped = options.singleLine ? [normalizePdfVectorText(text).replace(/\n/g,' ')] : wrapPdfVectorText(text, font, fontSize, Math.max(.001, width));
       const ascent = font.heightAtSize(fontSize, {descender: false}), descent = Math.max(0, font.heightAtSize(fontSize) - ascent);
       let baselineOffset = options.baselineOffset ?? Math.min(ascent, Math.max(0, height - descent));
+      if (options.fitInkBaseline && options.singleLine && height>0) {
+        const ink=font.inkBoundsAtSize?.(wrapped[0],fontSize);
+        if(Number.isFinite(ink?.ascent)&&Number.isFinite(ink?.descent)&&ink.ascent+ink.descent<=height){
+          baselineOffset=Math.max(ink.ascent,Math.min(baselineOffset,height-ink.descent));
+        }
+      }
       let capacity = height > 0 && width > 0 ? options.singleLine ? 1 : Math.max(1, 1 + Math.floor((height - baselineOffset - descent + .001) / lineHeight)) : 0;
       if (font.inkBoundsAtSize && capacity && !options.singleLine) {
         // Measure visible rows, not the font-wide ascender or hidden suffix.
@@ -571,6 +754,9 @@ const layoutFixedPdfText = (text, font, preferredSize, preferredLineHeight, widt
       }
       const lines = wrapped.slice(0, capacity);
       let truncated = wrapped.length > capacity;
+      // Fit search only needs the result, not the ellipsis text for failed probes.
+      if(options.probe&&(truncated||lines.some(line=>font.widthOfTextAtSize(line,fontSize)>width+.001)))
+        return {lines,incomplete:true,truncated:true,clipped:false};
       const graphemes = value => typeof Intl.Segmenter === 'function' ? [...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(value)].map(item => item.segment) : Array.from(value);
       const ellipsize = value => {
         let suffix = '...';
@@ -585,12 +771,19 @@ const layoutFixedPdfText = (text, font, preferredSize, preferredLineHeight, widt
       // 拉伸保留原基线；字体轮廓在边缘可能仅超出不足一个像素。
       // 忽略最多 0.25pt 的字形边缘误差，不改变排版、字号或真正截断的判定。
       const inkTolerance = Math.min(.25, fontSize * .025);
-      const clipped = lines.some((line, index) => {
+      const clipsInk = (line, index) => {
         if (!line.trim()) return false;
         const ink = font.inkBoundsAtSize?.(line, fontSize);
         const baseline = baselineOffset + index * lineHeight;
         return !!ink && (baseline - ink.ascent < -inkTolerance || baseline + ink.descent > height + inkTolerance);
-      });
+      };
+      const clipped = lines.some(clipsInk);
+      if(clipped&&(options.fitInkBaseline||options.markVerticalOverflow)){
+        const firstClipped=lines.findIndex(clipsInk);
+        if(firstClipped>0)lines.splice(firstClipped);
+        if(lines.length)lines[lines.length-1]=firstClipped===0?ellipsize(''):ellipsize(lines[lines.length-1]);
+        truncated=true;
+      }
       const incomplete = !!normalizePdfVectorText(text).trim() && (truncated || clipped);
       const contentWidth=Math.min(width,lines.reduce((maximum,line)=>Math.max(maximum,font.widthOfTextAtSize(line,fontSize)),0));
       return {lines, fontSize, lineHeight, baselineOffset, width, height, contentWidth, truncated, clipped, incomplete, clip:true, singleLine:!!options.singleLine};

@@ -11,7 +11,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const canEdit=()=>!!app.mergeApi?.unmergeLocked&&!app.jsonFileInput.dataset.importing&&app.viewerContainer.classList.contains('show-span-boundaries');
     const regionId=element=>element.dataset.id?.replace(/-replacement$/, '');
     // 溢出框可能窄到连省略号都无法显示；显示文本为空仍须允许调整。
-    const editable=element=>!!regionId(element)&&(element.dataset.textOverflow==='1'||!!element.textContent.trim())
+    const editable=element=>element.dataset.preservedRequiredMarker!=='1'&&!!regionId(element)&&(element.dataset.textOverflow==='1'||!!element.textContent.trim())
       &&(element.dataset.textOverflow==='1'||element.dataset.spanBoundary==='1'||element.classList.contains('is-merged')||edited.has(regionId(element)));
     let target = null, busy = false, generation = 0, opener = null, timer = null, selectedId = null, navigationEpoch = 0, navigating = false;
     const navigationQueue=[],selectedIds=new Set();
@@ -159,16 +159,17 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const style = overrides.get(id);
       if (!style) return base;
       const frame = {...(style.frame || base)};
+      const paintInsetLeft=Number.isFinite(base.markerLeftPt)?Math.max(0,Math.min(frame.width,base.markerLeftPt-frame.x)):0;
       const alignment=frame.alignment||base.alignment||'left';
-      if(style.moveOnly&&frame.width===base.width&&frame.height===base.height&&!!frame.singleLine===!!base.singleLine
+      if(style.moveOnly&&paintInsetLeft===(base.paintInsetLeft||0)&&frame.width===base.width&&frame.height===base.height&&!!frame.singleLine===!!base.singleLine
         &&style.fontSize===base.fontSize&&style.lineHeight===base.lineHeight
         &&(style.positionBaseline??base.baselineOffset)===base.baselineOffset
         &&(style.letterSpacing||0)===(base.letterSpacing||0)&&(style.wordSpacing||0)===(base.wordSpacing||0)){
         return {...base,...frame,alignment};
       }
       const result = app.layoutFixedPdfText(text, measure(font, style), style.fontSize, style.lineHeight,
-        frame.width, frame.height, { singleLine: !!frame.singleLine, baselineOffset:style.positionBaseline });
-      return { ...base, ...frame, ...result, alignment, text:base.text??text, letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing };
+        frame.width-paintInsetLeft, frame.height, { singleLine: !!frame.singleLine, baselineOffset:style.positionBaseline });
+      return { ...base, ...frame, ...result, width:frame.width, paintInsetLeft, alignment, text:base.text??text, letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing };
     };
     const limits = { fontSize:[1,200], letterSpacing:[-5,30], wordSpacing:[-5,40], lineHeight:[1,300] };
     const validate = value => {
@@ -774,6 +775,110 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       Object.assign(menu.style,{left:Math.max(4,Math.min(event.clientX,window.innerWidth-rect.width-4))+'px',top:Math.max(4,Math.min(event.clientY,window.innerHeight-rect.height-4))+'px'});
       menu.querySelector('button').focus({preventScroll:true});
     },true);
+    // Fixed origin: right first, then down, then the largest readable font.
+    const chooseSmartFit=({frame,style,fits,minSize,dimensions,leftRoom=0})=>{
+      const {width,height,singleLine}=frame,{fontSize:size,lineHeight:leading}=style;
+      const original={width,height};
+      const make=(w,h,one=!!singleLine,fontSize=size,lineHeight=leading)=>({width:w,height:h,singleLine:one,size:fontSize,leading:lineHeight});
+      const test=c=>fits(c.size,c.leading,c.width,c.height,c.singleLine,c);
+      const minimize=(low,high,ok)=>{
+        if(ok(low))return low;
+        for(let i=0;i<17;i++){const mid=(low+high)/2;if(ok(mid))high=mid;else low=mid;}
+        return high;
+      };
+      const right=dimensions.reduce((w,d)=>d.height>=height?Math.max(w,d.width):w,width);
+      if(right>width&&test(make(right,height))){
+        const w=minimize(width,right,w=>test(make(w,height)));
+        return make(Math.min(right,w+.02),height);
+      }
+      if(leftRoom>0&&test(make(right+leftRoom,height))){
+        const w=Math.min(right+leftRoom,minimize(right,right+leftRoom,w=>test(make(w,height)))+.02);
+        return {...make(w,height),shiftLeft:w-right};
+      }
+      // Before wrapping, use the available width. Narrowing a multiline
+      // result afterwards would undo the user's horizontal expansion.
+      for(const d of [...dimensions].sort((a,b)=>b.width-a.width)){
+        if(d.height<=height||!test(make(d.width,d.height,false)))continue;
+        const h=minimize(height,d.height,h=>test(make(d.width,h,false)));
+        return make(d.width,Math.min(d.height,h+.02),false);
+      }
+      for(const d of [...dimensions].sort((a,b)=>b.width-a.width)){
+        if(!(d.upRoom>0)||!test(make(d.width,d.height+d.upRoom,false)))continue;
+        const h=minimize(Math.max(height,d.height),d.height+d.upRoom,h=>test(make(d.width,h,false)));
+        const targetHeight=Math.min(d.height+d.upRoom,h+.02);
+        return {...make(d.width,targetHeight,false),shiftUp:Math.max(0,targetHeight-d.height)};
+      }
+      let best=null;
+      for(const d of [original,...dimensions,...dimensions.filter(d=>d.upRoom>0).map(d=>({...d,height:d.height+d.upRoom,shiftUp:d.upRoom}))]){
+        // Only introduce wrapping for a single line if the box can grow down.
+        const one=!!singleLine&&d.height<=height;
+        const scaled=n=>make(d.width,d.height,one,n,Math.max(1,leading*n/size));
+        let low=minSize,high=size;
+        if(!test(scaled(low))){
+          // Wrapping can bring a taller glyph onto the first line at a
+          // smaller size. A failed minimum-size probe is not conclusive.
+          const steps=Math.max(1,Math.min(384,Math.ceil((size-minSize)*8)));
+          let accepted=false;
+          for(let i=1;i<steps;i++){
+            const trial=size-(size-minSize)*i/steps;
+            if(!test(scaled(trial)))continue;
+            low=trial;high=size-(size-minSize)*(i-1)/steps;
+            accepted=true;break;
+          }
+          if(!accepted)continue;
+        }
+        for(let i=0;i<17;i++){const mid=(low+high)/2;if(test(scaled(mid)))low=mid;else high=mid;}
+        if(!best||low>best.size+.005){
+          const c=scaled(low);
+          const w=minimize(width,d.width,w=>test({...c,width:w}));
+          c.width=Math.min(d.width,w+.02);
+          const h=minimize(height,d.height,h=>test({...c,height:h}));
+          c.height=Math.min(d.height,h+.02);
+          best={...c,shiftUp:d.shiftUp?Math.min(d.shiftUp,Math.max(0,c.height-(d.height-d.shiftUp))):0};
+        }
+      }
+      return best;
+    };
+    // Compute safe right/bottom limits in the same coordinate space as the
+    // visible neighbors. An existing overlap may not grow into a new strip.
+    const getSmartFitDimensions=({frame,origin,scale,obstacles,maxRight,maxBottom,gutter=1})=>{
+      const {width,height}=frame;
+      const coreRight=origin.left+width*scale,coreBottom=origin.top+height*scale;
+      const rightRoom=Math.min(maxRight,...obstacles.filter(r=>r.right>coreRight&&r.bottom>origin.top&&r.top<coreBottom).map(r=>r.left-gutter));
+      const widths=new Set([width,Math.max(width,(rightRoom-origin.left)/scale)]);
+      for(const r of obstacles)if(r.bottom>coreBottom&&r.right>coreRight&&r.left>coreRight&&r.left<rightRoom)widths.add((r.left-origin.left-gutter)/scale);
+      return [...widths].filter(w=>w>=width).map(w=>{
+        const right=origin.left+w*scale;
+        const bottomRoom=Math.min(maxBottom,...obstacles.filter(r=>r.bottom>coreBottom&&r.right>origin.left&&r.left<right).map(r=>r.top-gutter));
+        return {width:w,height:Math.max(height,(bottomRoom-origin.top)/scale)};
+      });
+    };
+    const overlapExtent=(a,b)=>{
+      const width=Math.min(a.right,b.right)-Math.max(a.left,b.left);
+      const height=Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top);
+      return width>0&&height>0?{width,height}:{width:0,height:0};
+    };
+    const makeSmartFitProbe=({base,text,frame,style,font})=>{
+      const displayText=base.choiceGlyph?text.replace(/^\s*[○◯◦]\s*/u,'')
+          :Number.isFinite(base.markerLeftPt)?text.replace(/^\s*[*＊∗][ \t]*/u,''):text;
+      const inset=Number.isFinite(base.markerLeftPt)?Math.max(0,base.markerLeftPt-frame.x):0;
+      return (size,leading,width,height,singleLine)=>{
+          if(width<=inset)return false;
+          const baseline=Number.isFinite(style.positionBaseline)?style.positionBaseline*size/style.fontSize:undefined;
+          const result=app.layoutFixedPdfText(displayText,font,size,leading,width-inset,height,{singleLine,baselineOffset:baseline,probe:true});
+          return result.lines.length&&!result.incomplete&&!result.truncated&&!result.clipped;
+        };
+    };
+    const planSmartFit=({base,text,frame,style,font,dimensions,leftRoom,accept=()=>true})=>{
+      const search=style=>chooseSmartFit({frame,style,dimensions,leftRoom,minSize:limits.fontSize[0],
+        fits:(size,leading,width,height,singleLine,candidate)=>accept(candidate||{size,leading,width,height,singleLine})&&makeSmartFitProbe({base,text,frame,style,font})(size,leading,width,height,singleLine)});
+      const fixed=search(style);
+      if(fixed||!Number.isFinite(style.positionBaseline))return fixed;
+      // When the original baseline clips taller glyphs at every size,
+      // align ink inside the frame as a last resort. Never move the frame.
+      const automatic=search({...style,positionBaseline:undefined});
+      return automatic?{...automatic,autoBaseline:true}:null;
+    };
     const smartFitRegion=async (id,valid)=>{
       let current,previous,wasEdited,changed=false;
       try{
@@ -797,133 +902,71 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           const rect=PDFRegionHit.rect(other,css);
           return rect.width&&rect.height?[{id:regionId(other),rect}]:[];
         });
-        const overlap=(a,b)=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>.5&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5;
         const neighbors=neighboringFrames(element);
         const beforeBox=PDFRegionHit.rect(element,getComputedStyle(element));
-        const existingOverlap=new Set(neighbors.filter(({rect})=>overlap(beforeBox,rect)).map(({id})=>id));
         const obstacles=neighbors.map(({rect})=>rect);
-        const fits=(size,leading,width,height,singleLine=!!frame.singleLine)=>{
-          const baseline=Number.isFinite(style.positionBaseline)?style.positionBaseline*size/style.fontSize:undefined;
-          const result=app.layoutFixedPdfText(text,font,size,leading,width,height,{singleLine,baselineOffset:baseline});
-          return result.lines.length&&!result.incomplete&&!result.truncated&&!result.clipped;
-        };
-        const ink=font.inkBoundsAtSize?.(text,style.fontSize);
-        const compact=Math.min(style.lineHeight,Math.max(1,style.fontSize,(ink?.ascent||0)+(ink?.descent||0)+.25));
-        let cell=null,pairedRow=false;
+        const dimensions=[];let leftRoom=0,safeBottom=paper.bottom-2,safeTop=paper.top+2;
         if(resizable){
           const pdfPage=await app.pdfDoc.getPage(pageNum);
           await app.getReplacementRules(pageNum);
           if(!valid()||!element.isConnected)return;
           const [x0,y0,,y1]=pdfPage.view;
           const baseline=y1-y0-frame.top-(style.positionBaseline??style.fontSize);
-          if(pdfPage.rotate%360===0){
-            const left=frame.x-x0,right=left+frame.width;
-            cell=app.getReplacementCell(pageNum,left,right,baseline)
-              ||app.getReplacementCell(pageNum,left,left,baseline);
-            if(cell&&frame.singleLine){
-              // Opposite text must belong to a separate cell in the same ruled row.
-              const baselineY=paper.top+(y1-y0-baseline)*scale;
-              pairedRow=obstacles.some(rect=>{
-                if(rect.top>baselineY+2||rect.bottom<baselineY-2)return false;
-                const x=(rect.left-paper.left)/scale+.5;
-                const other=app.getReplacementCell(pageNum,x,x,baseline);
-                if(!other)return false;
-                const sameRow=(other.top>=cell.top-1&&other.bottom<=cell.bottom+1)
-                  ||(cell.top>=other.top-1&&cell.bottom<=other.bottom+1);
-                return sameRow&&(other.left>=cell.right-1||other.right<=cell.left+1);
-              });
-            }
+          const left=frame.x-x0;
+          const cell=pdfPage.rotate%360===0&&(app.getReplacementCell(pageNum,left,left+frame.width,baseline)
+            ||app.getReplacementCell(pageNum,left,left,baseline));
+          const layer=(element.closest('.textLayer')||page).getBoundingClientRect();
+          const maxRight=Math.min(paper.right,cell?layer.left+cell.right*scale:paper.right)-Math.max(2,style.fontSize*scale*.06);
+          const maxBottom=Math.min(paper.bottom,cell?layer.top+cell.bottom*scale:paper.bottom)-2;
+          safeBottom=maxBottom;
+          safeTop=Math.max(paper.top,cell?layer.top+cell.top*scale:paper.top)+2;
+          // Native circles and required stars stay at their original coordinates.
+          if(!Number.isFinite(base.markerLeftPt)){
+            const minLeft=Math.max(paper.left,cell?layer.left+cell.left*scale:paper.left,
+              ...obstacles.filter(r=>r.left<origin.left&&r.bottom>origin.top&&r.top<origin.bottom).map(r=>r.right))+1;
+            leftRoom=Math.max(0,(origin.left-minLeft)/scale);
+          }
+          dimensions.push(...getSmartFitDimensions({frame,origin,scale,obstacles,maxRight,maxBottom}));
+          for(const dimension of dimensions){
+            const right=origin.left+dimension.width*scale;
+            const topLimit=Math.max(paper.top,cell?layer.top+cell.top*scale:paper.top,
+              ...obstacles.filter(r=>r.top<origin.top&&r.right>origin.left&&r.left<right).map(r=>r.bottom))+1;
+            dimension.upRoom=Math.max(0,(origin.top-topLimit)/scale);
           }
         }
-        const sizes=[{width:frame.width,height:frame.height}];
-        if(resizable&&!pairedRow){
-          const gutter=1;
-          const maxWidth=(Math.min(paper.right,cell?paper.left+cell.right*scale:paper.right)-origin.left-gutter)/scale;
-          const maxHeight=(Math.min(paper.bottom,cell?paper.top+cell.bottom*scale:paper.bottom)-origin.top-gutter)/scale;
-          const local=obstacles.filter(rect=>rect.right>origin.left&&rect.bottom>origin.top-2);
-          const widthLimits=new Set([maxWidth,Math.min(frame.width,maxWidth)]);
-          for(const rect of local)if(rect.left>origin.left)widthLimits.add((rect.left-origin.left-gutter)/scale);
-          for(const width of widthLimits){
-            if(width<1||width>maxWidth)continue;
-            let height=maxHeight;
-            for(const rect of local)if(rect.left<origin.left+width*scale+gutter)height=Math.min(height,(rect.top-origin.top-gutter)/scale);
-            if(height>=1)sizes.push({width,height});
+        // A source box may already cross its cell bottom. Move its contents
+        // upward before accepting it, and include every neighbor in fit search.
+        const placement=c=>{
+          const shift=Math.max(c.shiftUp||0,(origin.top+c.height*scale-safeBottom)/scale,0);
+          const box={left:origin.left-(c.shiftLeft||0)*scale,right:origin.left-(c.shiftLeft||0)*scale+c.width*scale,
+            top:origin.top-shift*scale,bottom:origin.top-shift*scale+c.height*scale};
+          if(box.top<safeTop-.1||box.bottom>safeBottom+.1)return null;
+          for(const rect of obstacles){
+            const before=overlapExtent(beforeBox,rect),after=overlapExtent(box,rect);
+            if(after.width>.5&&after.height>.5&&(after.width>before.width+.5||after.height>before.height+.5))return null;
           }
-        }
-        let best=null,bestCost=Infinity;
-        const leadingOptions=new Set([style.lineHeight,compact]);
-        if(resizable){
-          const right=origin.right,top=origin.top,bottom=origin.bottom;
-          const width=frame.width,size=style.fontSize;
-          const dash=1;
-          const textWidth=font.widthOfTextAtSize(text.replace(/\r?\n/g,' '),size)+.15;
-          // For a table label, grow left but keep its right edge in its own cell.
-          if(cell&&frame.singleLine&&textWidth>width){
-            const left=right-textWidth*scale;
-            const proposed={left,right,top:top-2,bottom};
-            if(left>=paper.left+cell.left*scale+dash&&!obstacles.some(rect=>overlap(proposed,rect))&&fits(size,style.lineHeight,textWidth,frame.height))
-              best={size,leading:style.lineHeight,width:textWidth,height:frame.height,dx:width-textWidth};
-          }
-          // Free space directly below a long line is used for wrapping, before changing its font size.
-          if(!best&&!pairedRow&&frame.singleLine&&textWidth>width){
-            const limit=Math.min(paper.bottom,cell?paper.top+cell.bottom*scale:paper.bottom,
-              ...obstacles.filter(rect=>rect.right>origin.left&&rect.left<right&&rect.bottom>bottom).map(rect=>rect.top));
-            const max=(limit-top-dash)/scale;
-            for(const leading of leadingOptions){
-              if(max<=frame.height||!fits(size,leading,width,max,false))continue;
-              let low=frame.height,high=max;
-              for(let i=0;i<14;i++){
-                const middle=(low+high)/2;
-                if(fits(size,leading,width,middle,false))high=middle;else low=middle;
-              }
-              best={size,leading,width,height:Math.min(max,high+.25),singleLine:false};
-              break;
-            }
-          }
-        }
-        if(!best&&!pairedRow)for(const leading of leadingOptions){
-          for(const dimensions of sizes){
-            const {width,height}=dimensions;
-            if(!fits(style.fontSize,leading,width,height))continue;
-            const minimize=(low,high,test)=>{
-              if(test(low))return low;
-              for(let i=0;i<13;i++){const middle=(low+high)/2;if(test(middle))high=middle;else low=middle;}
-              return high;
-            };
-            const w=minimize(Math.min(frame.width,width),width,value=>fits(style.fontSize,leading,value,height));
-            const h=minimize(Math.min(frame.height,height),height,value=>fits(style.fontSize,leading,w,value));
-            const cost=Math.abs(w-frame.width)+Math.abs(h-frame.height)+2*Math.abs(leading-style.lineHeight);
-            if(cost<bestCost){bestCost=cost;best={size:style.fontSize,leading,width:w,height:h};}
-          }
-        }
-        if(!best){
-          // Only shrink inside the original frame when spacing and safe resizing cannot fit.
-          const {width,height}=frame;
-          let low=limits.fontSize[0],high=style.fontSize;
-          const spacing=size=>pairedRow?style.lineHeight:Math.max(1,compact*size/style.fontSize);
-          if(high>low&&fits(low,spacing(low),width,height)){
-            for(let i=0;i<16;i++){const middle=(low+high)/2;if(fits(middle,spacing(middle),width,height))low=middle;else high=middle;}
-            const size=low,leading=spacing(size);
-            let minHeight=1,maxHeight=height;
-            for(let i=0;i<13;i++){
-              const middle=(minHeight+maxHeight)/2;
-              if(fits(size,leading,width,middle))maxHeight=middle;else minHeight=middle;
-            }
-            best={size,leading,width,height:pairedRow?height:Math.min(height,maxHeight+.25)};
-          }
-        }
+          return shift;
+        };
+        let best=planSmartFit({base,text,frame,style,font,dimensions,leftRoom,accept:c=>placement(c)!==null});
+        if(best){const shift=placement(best);best=shift===null?null:{...best,shiftUp:shift};}
         if(!best)return {error:'无法在不遮挡相邻区域的情况下完整显示文字，未修改。'};
         previous=overrides.get(current.id);wasEdited=edited.has(current.id);
-        set(current.id,{...updatedStyle(current,{fontSize:best.size,lineHeight:best.leading}),
-          frame:{...frame,x:frame.x+(best.dx||0),offsetX:(frame.offsetX||0)+(best.dx||0),width:best.width,height:best.height,singleLine:best.singleLine??frame.singleLine}});
+        const nextStyle=updatedStyle(current,{fontSize:best.size,lineHeight:best.leading});
+        if(best.autoBaseline)nextStyle.positionBaseline=undefined;
+        set(current.id,{...nextStyle,
+          frame:{...frame,x:frame.x-(best.shiftLeft||0),top:frame.top-(best.shiftUp||0),offsetY:(frame.offsetY||0)-(best.shiftUp||0),offsetX:(frame.offsetX||0)-(best.shiftLeft||0),alignment:'left',width:best.width,height:best.height,singleLine:best.singleLine}});
         changed=true;
         await refresh(current);
         if(!valid())return;
         const painted=findRegion(current.id);
         if(!painted)throw new Error('未找到处理后的区域，已恢复原排版。');
         const renderedBox=PDFRegionHit.rect(painted,getComputedStyle(painted));
-        if(neighboringFrames(painted).some(({id,rect})=>!existingOverlap.has(id)&&overlap(renderedBox,rect)))
-          throw new Error('调整后会遮挡相邻区域，已恢复原排版。');
+        if(neighboringFrames(painted).some(({rect})=>{
+          const before=overlapExtent(beforeBox,rect),after=overlapExtent(renderedBox,rect);
+          // Ignore shared edges and subpixel border rounding, but do not
+          // exempt a whole neighbor just because it already touched the box.
+          return after.width>.5&&after.height>.5&&(after.width>before.width+.5||after.height>before.height+.5);
+        }))throw new Error('调整后会遮挡相邻区域，已恢复原排版。');
         const result=painted&&app.overflowApi.getLayout(painted);
         if(result&&(result.incomplete||result.truncated||result.clipped))throw new Error('刷新后文字仍不完整，已恢复原排版。');
         return {changed:true,shrunk:best.size!==style.fontSize};

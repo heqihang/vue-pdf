@@ -17,7 +17,7 @@
       const native = !replaced || value === span.dataset.jsonOriginalText;
       const contentWidth = parseFloat(css.width), height = parseFloat(css.height);
       const target = [0,0,0,0];
-      const editable = !span.matches('[data-text-overflow="1"],[data-region-custom="1"]');
+      const editable = !span.matches('[data-text-overflow="1"],[data-region-custom="1"],[data-fixed-replacement-frame="1"]');
       const length = (v, whole, fallback) => v.endsWith('%') ? parseFloat(v)*whole/100 : v ? parseFloat(v) : fallback;
       const boxLeft = length(css.getPropertyValue('--span-boundary-left').trim(),contentWidth,0);
       const boxWidth = length(css.getPropertyValue('--span-boundary-width').trim(),contentWidth,contentWidth);
@@ -344,5 +344,5 @@
     }});
     observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','data-merge-span','data-pdf-advance-em','data-text-overflow','data-source-appearance','data-original-lines']});
     scan();
-    return Object.freeze({refresh:()=>scan(),destroy(){observer.disconnect();clearTimeout(timer);dirty.clear();root.querySelectorAll('.'+drawingClass).forEach(box=>box.remove());root.querySelectorAll('[data-span-boundary],[data-covered-required-star],[data-form-boundary-member]').forEach(span=>{delete span.dataset.spanBoundary;delete span.dataset.coveredRequiredStar;delete span.dataset.formBoundaryMember;maskMergeOverlap(span,{},1,1,[]);props.forEach(side=>span.style.removeProperty('--glyph-frame-'+side));});}});
+    return Object.freeze({refresh:(page=root)=>scan(page),destroy(){observer.disconnect();clearTimeout(timer);dirty.clear();root.querySelectorAll('.'+drawingClass).forEach(box=>box.remove());root.querySelectorAll('[data-span-boundary],[data-covered-required-star],[data-form-boundary-member]').forEach(span=>{delete span.dataset.spanBoundary;delete span.dataset.coveredRequiredStar;delete span.dataset.formBoundaryMember;maskMergeOverlap(span,{},1,1,[]);props.forEach(side=>span.style.removeProperty('--glyph-frame-'+side));});}});
   }});

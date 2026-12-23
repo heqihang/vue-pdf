@@ -237,11 +237,11 @@
             content:"";
             position:absolute;
             pointer-events:none;
-            left:calc(var(--span-boundary-left,0%) - var(--glyph-frame-left,0px));
+            left:var(--original-frame-left,calc(var(--span-boundary-left,0%) - var(--glyph-frame-left,0px)));
             /* 仅把顶部装饰边框外扩 2px，不挪动文字或改变 PDF 排版框。 */
-            top:calc(var(--span-boundary-top,-2px) - var(--glyph-frame-top,0px));
-            width:calc(var(--span-boundary-width,100%) + var(--glyph-frame-left,0px) + var(--glyph-frame-right,0px));
-            height:calc(100% - var(--span-boundary-top,-2px) + var(--glyph-frame-top,0px) + var(--glyph-frame-bottom,0px));
+            top:var(--original-frame-top,calc(var(--span-boundary-top,-2px) - var(--glyph-frame-top,0px)));
+            width:var(--original-frame-width,calc(var(--span-boundary-width,100%) + var(--glyph-frame-left,0px) + var(--glyph-frame-right,0px)));
+            height:var(--original-frame-height,calc(100% - var(--span-boundary-top,-2px) + var(--glyph-frame-top,0px) + var(--glyph-frame-bottom,0px)));
             box-sizing:border-box;
             border:1px solid var(--region-frame-color,#2563eb);
             outline:none;
@@ -597,14 +597,14 @@
             outline: 1px solid #059669;
         }
 
-        /* Replacement glyphs use regular font programs, never synthesized styles. */
+        /* Replacement text keeps the original weight. */
         .textLayer .is-json-replaced,
         .textLayer .is-merged[data-json-replacement],
         .annotationLayer .element-json-replacement {
-            font-weight: 400 !important;
             font-style: normal !important;
             font-stretch: normal !important;
-            font-synthesis: none !important;
+            font-weight:400 !important;
+            font-synthesis:none !important;
             font-variant: normal !important;
             text-decoration: none !important;
             text-shadow: none !important;

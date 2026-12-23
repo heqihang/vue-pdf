@@ -68,7 +68,7 @@
       const mark = (element, layout) => {
         if (!element) return;
         // 蓝框只提示实际单行文字范围；安全排版宽度与可编辑区域保持原值。
-        if(layout?.singleLine&&!layout.incomplete&&!layout.truncated&&!layout.clipped&&layout.width>0&&Number.isFinite(layout.contentWidth)){
+        if(!layout?.lockFrame&&layout?.singleLine&&!layout.incomplete&&!layout.truncated&&!layout.clipped&&layout.width>0&&Number.isFinite(layout.contentWidth)){
           const fraction=Math.max(0,Math.min(1,layout.contentWidth/layout.width));
           const left=layout.alignment==='center'?(1-fraction)/2:layout.alignment==='right'?1-fraction:0;
           element.style.setProperty('--span-boundary-width',`${fraction*100}%`);

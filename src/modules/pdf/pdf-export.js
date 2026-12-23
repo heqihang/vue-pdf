@@ -138,10 +138,11 @@ const drawPlainImportedEdit = async (pdfLibDoc, pages, edit, fontCache, imageCac
       layout.clip = !!edit.replacementLayout?.fixedBounds;
       layout.baselineOffset = edit.replacementLayout?.baselineOffset;
       layout.alignment=edit.replacementLayout?.alignment;
-      drawPdfVectorLines(page, font, layout, x, topY, singleLine && !layout.clip ? null : {
-        x,
+      const inset=edit.replacementLayout?.paintInsetLeft||0;
+      drawPdfVectorLines(page, font, layout, x+inset, topY, singleLine && !layout.clip ? null : {
+        x:x+inset,
         y: topY - height,
-        width,
+        width:width-inset,
         height
       }, edit.replacementLayout?.color);
       return 'vector';
@@ -244,13 +245,17 @@ const generateEditedPdf = async (options={}) => {
         if (!textRemovalBoxesByPage.has(pageNum)) textRemovalBoxesByPage.set(pageNum, []);
         textRemovalBoxesByPage.get(pageNum).push(box);
       };
+      const trimCircleBox=(box,circle)=>box&&circle?{...box,sourceLeft:circle.right-.12}:box;
       for (const removalMerge of editedMerges) {
         const removalPage = pages[removalMerge.pageNum - 1];
         if (!removalPage) continue;
         const removalPageHeight = removalPage.getSize().height;
         const removalMergeHeight = removalMerge.heightPt || removalMerge.fontSizePt * 1.3;
         await app.getPageTextContent(removalMerge.pageNum);
-        const sourceBoxes = app.getOriginalSourceBoxes(removalMerge.pageNum, app.mergeApi.getMergeSourceIndices(removalMerge));
+        const circle=removalMerge.replacementFixed?.choiceGlyph;
+        const sourceBoxes = app.mergeApi.getMergeSourceIndices(removalMerge)
+          .filter(index=>index!==removalMerge.replacementFixed?.preservedMarkerIndex)
+          .flatMap(index=>app.getOriginalSourceBoxes(removalMerge.pageNum,[index]).map(box=>trimCircleBox(box,index===circle?.index?circle:null)));
         if (sourceBoxes.length) {
           for (const box of sourceBoxes) addTextRemovalBox(removalMerge.pageNum, box);
           continue;
@@ -263,7 +268,7 @@ const generateEditedPdf = async (options={}) => {
         });
       }
       for (const _edit of plainImportedEdits) {
-        addTextRemovalBox(_edit.pageNum, app.getPlainImportedEditBounds(_edit));
+        addTextRemovalBox(_edit.pageNum, trimCircleBox(app.getPlainImportedEditBounds(_edit),_edit.replacementLayout?.choiceGlyph));
       }
       // 旧恢复文件中的原文区域可能没有替换模型，也需要在移动底图里移除。
       const coveredIds=new Set([...editedMerges.map(record=>record.dataId),...plainImportedEdits.map(edit=>edit.dataId)]);
@@ -273,7 +278,7 @@ const generateEditedPdf = async (options={}) => {
         const number=record?.pageNum||Number(/^p(\d+)-/.exec(id)?.[1]);
         if(!number||onlyPage&&number!==onlyPage)continue;
         await app.getPageTextContent(number);
-        let indices=record?app.mergeApi.getMergeSourceIndices(record):match?[Number(match[2])]:[];
+        let indices=record?app.mergeApi.getMergeSourceIndices(record).filter(index=>index!==record.replacementFixed?.preservedMarkerIndex):match?[Number(match[2])]:[];
         if(!indices.length){const annotation=(await app.getPageAnnotationTexts(number)).find(row=>row.id===id);indices=annotation?.sourceItems.map(source=>source.index)||[];}
         for(const box of app.getOriginalSourceBoxes(number,indices))addTextRemovalBox(number,box);
       }
@@ -357,8 +362,10 @@ const generateEditedPdf = async (options={}) => {
             vectorLayout.alignment = merge.replacementFixed?.alignment || merge.textAlign || 'left';
             renderTopPt = vectorLayout.top ?? merge.topPt;mergeHeightPt = vectorLayout.height;
             yPt = pageHeight - renderTopPt - mergeHeightPt;
-            drawPdfVectorLines(page, vectorFont, vectorLayout, vectorLayout.x ?? merge.leftPt, pageHeight - renderTopPt, {
-              x: vectorLayout.x ?? merge.leftPt, y: pageHeight-renderTopPt-vectorLayout.height, width: vectorLayout.width, height: vectorLayout.height
+            const paintX=(vectorLayout.x??merge.leftPt)+(vectorLayout.paintInsetLeft||0);
+            const paintWidth=vectorLayout.width-(vectorLayout.paintInsetLeft||0);
+            drawPdfVectorLines(page, vectorFont, {...vectorLayout,width:paintWidth}, paintX, pageHeight - renderTopPt, {
+              x:paintX, y:pageHeight-renderTopPt-vectorLayout.height, width:paintWidth, height:vectorLayout.height
             }, merge.fontColor);
             vectorTextCount++;
             continue;

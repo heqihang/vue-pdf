@@ -238,6 +238,11 @@ const applyImportedTexts = (pageNum,options={}) => {
           app.getPlainReplacementLayouts(number).then(() => app.prepareReplacementParagraphFlow(number)).then(() => { if (app.pdfDoc === sourceDoc) applyImportedTexts(number); }).catch(error => console.warn('替换文字宽度计算失败:', error));
         }
         const els = layer.querySelectorAll('*');
+        const plainLayouts=app.plainReplacementLayoutCache.get(number)?.layouts;
+        // Capture native border corrections before replacing spans on a newly
+        // rendered page. Its boundary observer may not have run yet.
+        if([...els].some(el=>plainLayouts?.get(el.dataset.id)?.lockFrame&&!el.dataset.jsonOriginalLayout&&!el.dataset.spanBoundary))
+          app.refreshTextBoundaries?.(pageDiv);
         for (const el of els) {
           const id = el.getAttribute('data-id');
           const rec = mergeRecordBySpan.get(el);
@@ -245,6 +250,9 @@ const applyImportedTexts = (pageNum,options={}) => {
           if (!id || (!importedTexts.has(id) && !replacementLayout && !el.classList.contains('is-json-replaced')) || (!el.classList.contains('is-merged') && !isPlainContentElement(el))) continue;
           const newText = importedTexts.get(id) ?? rec?.mergedText ?? replacementLayout?.text ?? el.dataset.jsonOriginalText ?? el.textContent;
           const isMerged = el.classList.contains('is-merged');
+          // A render event can arrive before the fixed layouts are ready.
+          // Leave the native span in place until its replacement is prepared.
+          if(!isMerged&&!replacementLayout&&importedTexts.has(id)&&newText!==(el.dataset.jsonOriginalText??el.textContent))continue;
           const textChanged = (rec ? rec.mergedText : el.textContent) !== (rec ? newText : replacementLayout?.lines?.join('\n') ?? replacementLayout?.text ?? newText);
           let importedFontChanged = false;
           if (isMerged) {
@@ -258,7 +266,7 @@ const applyImportedTexts = (pageNum,options={}) => {
               rec.importedFontFamily = newText === sourceText && !app.regionEditor.has(rec.dataId) ? '' : app.getReplacementFontFamily(newText, rec.fontFamily, rec.originalFontName, app.getLoadedPdfFont(rec.pageNum, rec.fontName),rec.fontWeight);
               if (rec.replacementCompact) rec.importedFontFamily = rec.replacementCompact.family;
               el.style.fontFamily = rec.importedFontFamily || rec.fontFamily;
-              el.style.fontWeight = newText === sourceText && !app.regionEditor.has(rec.dataId) ? rec.fontWeight : '400';
+              el.style.fontWeight = '400';
               el.style.fontStyle = newText === sourceText && !app.regionEditor.has(rec.dataId) ? rec.fontStyle || 'normal' : 'normal';
               const naturalLatin = newText !== sourceText && (newText.match(/[A-Za-z]/g) || []).length > (newText.match(/[\u3400-\u9fff]/g) || []).length;
               el.style.letterSpacing = naturalLatin ? '0px' : '';el.style.wordSpacing = naturalLatin ? '0px' : '';el.style.fontKerning = naturalLatin ? 'none' : '';el.style.fontVariantLigatures = naturalLatin ? 'none' : '';
@@ -662,7 +670,7 @@ const applyAnnotationImportedTexts = pageNum => {
             overflowWrap: singleLine ? 'normal' : 'anywhere',
             overflow: 'hidden',
             fontFamily: family,
-            fontWeight: app.inferFontWeight(font?.name, 'normal'),
+            fontWeight: '400',
             fontStyle: font?.italic || /italic|oblique/i.test(font?.name || '') ? 'italic' : 'normal',
             fontSize: `${size}px`, letterSpacing:`${(fixed?.letterSpacing || 0)*scale}px`, wordSpacing:`${(fixed?.wordSpacing || 0)*scale}px`,
             lineHeight:fixed?`${fixed.lineHeight*scale}px`:'1.15',textAlign:fixed?.alignment||'left'

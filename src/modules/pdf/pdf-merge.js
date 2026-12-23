@@ -90,7 +90,7 @@ const fitMergedSpanText = el => {
         fontSize: `${(layout?.fontSize ?? record.fontSizePt) * scale}px`, lineHeight: `${(layout?.lineHeight || record.lineHeightPt) * scale}px`,
         fontFamily: layout?.family || record.importedFontFamily || record.fontFamily,
         fontWeight: '400', fontStyle: 'normal', fontStretch: 'normal', fontSynthesis: 'none', textDecoration: 'none', textShadow: 'none', textTransform: 'none', letterSpacing: `${(layout?.letterSpacing || 0)*scale}px`, wordSpacing: `${(layout?.wordSpacing || 0)*scale}px`, color: record.fontColor, textAlign: layout?.alignment || record.textAlign || 'left',
-        background: 'transparent', padding: '0', overflow: 'hidden',
+        background: 'transparent', padding: `0 0 0 ${(layout?.paintInsetLeft||0)*scale}px`, overflow: 'hidden',
         whiteSpace: layout ? 'pre' : 'pre-wrap', overflowWrap:'anywhere', wordBreak:'normal', transform:'none'
       });
       record.replacementTopPt = layout?.top ?? record.topPt;record.replacementHeightPt = layout?.height ?? record.heightPt;record.fitScale = 1;
@@ -712,7 +712,7 @@ const performMergeImpl = async (selectedSpans, pageNum, textLayer, layerRect, re
       let heightPt = rectHeight / scale;
 
       // 获取第一个非合并 span 的字体信息
-      const firstNonMergedSpan = selectedSpans.find(({span}) => !span.classList.contains('is-merged'))?.span || selectedSpans[0].span;
+      const firstNonMergedSpan = selectedSpans.find(({span}) => !span.classList.contains('is-merged') && !/^[\s*＊∗]+$/u.test(span.textContent))?.span || selectedSpans[0].span;
       const computedStyle = getComputedStyle(firstNonMergedSpan);
       const fontSizeCSS = parseFloat(computedStyle.fontSize) || 12;
       const fontSizePt = fontSizeCSS / scale;
