@@ -234,8 +234,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }
       const saved=overrides.get(id),style={fontSize:saved?.fontSize??base.fontSize,lineHeight:saved?.lineHeight??base.lineHeight,letterSpacing:saved?.letterSpacing??base.letterSpacing??0,wordSpacing:saved?.wordSpacing??base.wordSpacing??0,positionBaseline:saved?.positionBaseline??baselineOffset};
       let frame={...origin,...base,...saved?.frame},boundarySourceFrame=null,boundaryShift=null,boundaryTranslation=null;
-      // 完整单行的蓝框贴合文字；首次编辑/拉伸同样使用该可见范围。
-      if((!saved||saved.tightMove)&&model?.singleLine&&!model.incomplete&&!model.truncated&&!model.clipped&&model.contentWidth>0&&model.contentWidth<model.width){
+      // 仅未锁定布局的完整单行蓝框贴合文字，与 PDFOverflow.mark 保持一致。
+      // 导入 JSON 后锁定的框保留完整宽度，不能再按 contentWidth 把手柄移入框内。
+      if((!saved||saved.tightMove)&&!model?.lockFrame&&model?.singleLine&&!model.incomplete&&!model.truncated&&!model.clipped&&model.contentWidth>0&&model.contentWidth<model.width){
         boundarySourceFrame={...frame};
         const shift=model.alignment==='center'?(model.width-model.contentWidth)/2:model.alignment==='right'?model.width-model.contentWidth:0;
         const matrix=/^matrix\(([^)]+)\)$/.exec(css.transform||''),m=matrix?matrix[1].split(',').map(Number):[1,0,0,1,0,0];
