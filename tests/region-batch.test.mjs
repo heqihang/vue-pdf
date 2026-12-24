@@ -8,6 +8,8 @@ async function fixture(failPreview = false, moved = true, pending = false,unchan
   globalThis.getComputedStyle = browser.getComputedStyle.bind(browser)
   document.body.innerHTML = '<div id="container" class="show-span-boundaries"><div id="viewer"><div class="page" data-page-number="1"><span data-id="p1-1" data-span-boundary="1" style="font-size:20px">Full…</span></div></div></div>'
   const viewerDiv = document.getElementById('viewer'), source = viewerDiv.querySelector('span')
+  source.getBoundingClientRect=()=>({left:20,top:40,right:220,bottom:100,width:200,height:60})
+  source.closest('.page').getBoundingClientRect=()=>({left:0,top:0,right:1200,bottom:1600,width:1200,height:1600})
   const model = (id, x, top, width) => ({id, text:'Same complete content', x, top, width, height:30, fontSize:10, lineHeight:12, baselineOffset:8, singleLine:false, family:'original-font', color:'rgb(0,0,255)'})
   const layouts = [new Map([['p1-1',model('p1-1',10,20,100)]]), new Map([['p2-1',model('p2-1',200,300,90)],['p2-2',model('p2-2',350,400,80)]])]
   const rows = [[{id:'p1-1',page:1,text:'Same complete content'}],[{id:'p2-1',page:2,text:'Same \n complete content'},{id:'p2-2',page:2,text:'Same complete content extra'},{id:'p2-3',page:2,text:'Different complete content'}]]
@@ -19,7 +21,7 @@ async function fixture(failPreview = false, moved = true, pending = false,unchan
     viewerDiv,viewerContainer:document.getElementById('container'),jsonFileInput:document.createElement('input'),
     pdfDoc:{numPages:2,getPage:async()=>({view:[0,0,600,800],rotate:0})},getPageTextContent:async()=>({items:[{str:"Original",transform:[10,0,0,10,10,780],width:100,height:10}]}),mergeApi:{unmergeLocked:true},mergeRecords:[],smartMerge:{running:false},regionResize:{selectionChanged(){},reset(){}},
     importedTexts:new Map([['p1-1','Same complete content']]),overflowApi:{getLayout:()=>null,scan(){}},
-    pdfViewer:{getPageView:index=>index===0?view:{viewport:{scale:2}}},getPageScale:()=>2,
+    pdfViewer:{getPageView:index=>index===0?view:{viewport:{scale:2},...(failPreview?{canvas:{width:100},textLayer:{renderingDone:true}}:{})}},getPageScale:()=>2,
     getPlainReplacementLayouts:async p=>layouts[p-1],buildJsonSegmentsForPage:async p=>rows[p-1].map(row=>({...row,replaced:row.id==='p1-1'?!unchangedSource:row.id==='p2-1'?!unchangedTarget:false})),
     prepareImportedReplacementLayouts:async()=>{},yieldPdfUi:async()=>{},
     invalidateImportedBackground:p=>invalidated.push(p),applyImportedTexts:()=>{},
@@ -38,9 +40,9 @@ async function fixture(failPreview = false, moved = true, pending = false,unchan
   }
   const invoke=async()=>{
     const previewBefore=structuredClone(app.regionEditor.snapshot())
-    source.dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
+    source.dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:50,clientY:50}))
     const menu=document.querySelector('.pdf-region-context-menu');assert.equal(menu.hidden,false)
-    assert.equal(menu.querySelectorAll('button').length,1);assert.equal(menu.querySelector('button').textContent,'将所选区域应用到相同组合')
+    assert.equal(menu.querySelectorAll('button:not([hidden])').length,1);assert.equal(menu.querySelector('button').textContent,'将所选区域应用到相同组合')
     menu.querySelector('button').click()
     await until(()=>{
       const review=document.querySelector('.pdf-batch-review');
@@ -65,9 +67,9 @@ test('右键应用到所有相同内容同步完整逻辑同文的字号、行�
       assert.equal(value.frame.width,120);assert.equal(value.frame.height,40)
       assert.equal(value.positionBaseline,9.6);assert.equal('fontFamily' in value,false)
     }
-    assert.deepEqual(f.invalidated,[1,2]);assert.deepEqual(f.painted,[1])
+    assert.deepEqual(f.invalidated,[2]);assert.deepEqual(f.painted,[])
     assert.equal(f.history.length,1);assert.equal(f.history[0].before.overrides.length,1)
-    assert.match(f.status,/2 个内容相同的已替换区域/);assert.equal(f.dialog.open,false)
+    assert.match(f.status,/1 个内容相同的已替换区域/);assert.equal(f.dialog.open,false)
     // 已撤销源框修改时，再应用到所有相同内容必须读取新状态，不能重复累加之前的位移。
     f.app.regionEditor.remove('p1-1')
     await f.invoke()

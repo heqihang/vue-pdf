@@ -25,7 +25,7 @@ test('鼠标框选同页多个区域并右键空白处保留组合；忽略空�
   assert.deepEqual(f.app.regionEditor.snapshot(),{overrides:[],edited:[]})
   f.page.dispatchEvent(new f.window.MouseEvent('click',{bubbles:true,clientX:165,clientY:55}))
   assert.equal(f.app.regionEditor.selectedIds.length,3,'synthetic click after drag must not clear the selection')
-  f.page.dispatchEvent(new f.window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:160,clientY:58}))
+  f.page.dispatchEvent(new f.window.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:150,clientY:45}))
   assert.equal(f.document.querySelector('.pdf-region-context-menu').hidden,false)
   assert.equal(f.app.regionEditor.selectedIds.length,3)
   assert.equal(f.document.querySelector('.pdf-region-marquee').hidden,true)
@@ -57,7 +57,7 @@ test('JSON导入前、预览模式及移动拉伸手柄不触发框选，小范�
   const handle=f.document.createElement('div');handle.className='region-resize-handle';f.page.append(handle)
   await f.drag(15,25,230,60,handle);assert.equal(f.app.regionEditor.selectedIds.length,0)
   await f.drag(20,30,22,31,f.spans[0])
-  f.spans[0].dispatchEvent(new f.window.MouseEvent('click',{bubbles:true}))
+  f.spans[0].dispatchEvent(new f.window.MouseEvent('click',{bubbles:true,clientX:30,clientY:40}))
   assert.deepEqual(f.app.regionEditor.selectedIds,['p1-1'])
  }finally{await f.window.happyDOM.close()}
 })
@@ -84,8 +84,8 @@ test('普通点击不预先测量整页框选候选；仅实际拖动时读取�
   let measurements=0
   for(const span of f.spans){const get=span.getBoundingClientRect;span.getBoundingClientRect=()=>{measurements++;return get()}}
   f.pointer(f.spans[0],'pointerdown',20,30);f.pointer(f.spans[0],'pointerup',20,30)
-  f.spans[0].dispatchEvent(new f.window.MouseEvent('click',{bubbles:true}))
-  assert.equal(measurements,0);assert.deepEqual(f.app.regionEditor.selectedIds,['p1-1'])
+  f.spans[0].dispatchEvent(new f.window.MouseEvent('click',{bubbles:true,clientX:30,clientY:40}))
+  assert.ok(measurements<=1,`only the clicked region may be measured, got ${measurements}`);assert.deepEqual(f.app.regionEditor.selectedIds,['p1-1'])
   await f.drag(15,25,165,55);assert.ok(measurements>0)
   assert.deepEqual(f.app.regionEditor.selectedIds,['p1-1','p1-2','p1-3'])
  }finally{await f.window.happyDOM.close()}

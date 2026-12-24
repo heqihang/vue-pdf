@@ -19,14 +19,16 @@ test('含替换文字的组合内未改字成员也跟随；整组未替换仍�
  app.regionEditor=PDFRegionEditor.create(app)
  try{
   const spans=[...view.children]
+  view.getBoundingClientRect=()=>({left:0,top:0,right:600,bottom:800,width:600,height:800})
+  spans.forEach((span,i)=>{const base=layouts(1).get(span.dataset.id);span.getBoundingClientRect=()=>({left:base.x,top:base.top,right:base.x+25,bottom:base.top+30,width:25,height:30})})
   spans.forEach((span,i)=>{
    const base=layouts(1).get(span.dataset.id),delta=(i+1)*10
    app.regionEditor.set(span.dataset.id,{fontSize:10+i,lineHeight:12+i,letterSpacing:0,wordSpacing:0,positionBaseline:8,frame:{...base,x:base.x+delta,offsetX:delta,offsetY:0}})
-   span.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,ctrlKey:i>0}))
+   span.dispatchEvent(new browser.MouseEvent('click',{bubbles:true,ctrlKey:i>0,clientX:base.x+10,clientY:base.top+10}))
   })
   assert.equal(app.regionEditor.selectedIds.length,4)
-  spans[1].dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
-  const menu=document.querySelector('.pdf-region-context-menu');assert.equal(menu.querySelectorAll('button').length,1);assert.equal(menu.querySelector('button').textContent,'将所选区域应用到相同组合')
+  spans[1].dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:45,clientY:30}))
+  const menu=document.querySelector('.pdf-region-context-menu');assert.equal(menu.querySelectorAll('button:not([hidden])').length,1);assert.equal(menu.querySelector('button').textContent,'将所选区域应用到相同组合')
   document.querySelector('[data-apply-group]').click()
   for(let i=0;i<200;i++){
    const review=document.querySelector('.pdf-batch-review');if(review.open){review.querySelector('[data-confirm]').click();await new Promise(r=>setTimeout(r,5));continue}
@@ -41,13 +43,13 @@ test('含替换文字的组合内未改字成员也跟随；整组未替换仍�
    assert.equal(value.frame.x,items(2)[i].transform[4]+source.frame.offsetX)
    assert.equal(after.has(`p2-${i+5}`),false)
   }
-  assert.match(status.at(-1),/2 个含替换文字的组合，共 8 个所选成员/)
+  assert.match(status.at(-1),/4 个内容相同的已替换区域，涉及 1 页/)
   assert.ok(!status.at(-1).includes('已跳过'))
   // 先应用前三项，再单独应用末项；末项未改字且目标文案不同，也必须按原始上下文定位。
   document.dispatchEvent(new browser.KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
-  for(let i=0;i<3;i++)spans[i].dispatchEvent(new browser.MouseEvent('click',{bubbles:true,ctrlKey:i>0}))
+  for(let i=0;i<3;i++){const box=spans[i].getBoundingClientRect();spans[i].dispatchEvent(new browser.MouseEvent('click',{bubbles:true,ctrlKey:i>0,clientX:box.left+10,clientY:box.top+10}))}
   const apply=async span=>{
-   span.dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:1,clientY:1}))
+   const box=span.getBoundingClientRect();span.dispatchEvent(new browser.MouseEvent('contextmenu',{bubbles:true,clientX:box.left+10,clientY:box.top+10}))
    document.querySelector('[data-apply-group]').click()
    for(let i=0;i<200;i++){
    const review=document.querySelector('.pdf-batch-review');if(review.open){review.querySelector('[data-confirm]').click();await new Promise(r=>setTimeout(r,5));continue}
@@ -59,7 +61,7 @@ test('含替换文字的组合内未改字成员也跟随；整组未替换仍�
   document.dispatchEvent(new browser.KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
   const last=app.regionEditor.get('p1-4')
   app.regionEditor.set('p1-4',{...last,fontSize:19,frame:{...last.frame,x:last.frame.x+17,offsetX:last.frame.offsetX+17,width:77}})
-  spans[3].dispatchEvent(new browser.MouseEvent('click',{bubbles:true}))
+  spans[3].dispatchEvent(new browser.MouseEvent('click',{bubbles:true,clientX:105,clientY:30}))
   const previous=structuredClone(app.regionEditor.get('p2-1'))
   await apply(spans[3]);assert.equal(history.length,3)
   const target=app.regionEditor.get('p2-4')

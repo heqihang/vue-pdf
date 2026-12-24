@@ -153,7 +153,7 @@ const buildJsonSegmentsForPage = async (pageNum,{replacementState=false,onlyRepl
 
 app.exportJsonBtn.addEventListener('click', async () => {
       if(app.exportedPdf)return;
-      if(app.mergeApi.unmergeLocked||app.jsonFileInput.dataset.importing){app.setStatus('JSON 导入期间及导入后不能导出 JSON。');return;}
+      if(app.jsonFileInput.dataset.importing){app.setStatus('JSON 正在导入，请稍候再导出。');return;}
       if (!app.pdfDoc) {
         app.setStatus('⚠️ 请先加载 PDF 文件');
         return;
@@ -165,7 +165,8 @@ app.exportJsonBtn.addEventListener('click', async () => {
       try {
         app.setStatus('📤 正在生成 JSON...');
         const segments = [];
-        const sourceDoc = app.pdfDoc;
+        const sourceDoc = app.pdfDoc, sourceTexts=importedTexts, sourceSerial=app.mergeRecordSerial;
+        const outlineState=JSON.stringify(app.outline.snapshotTranslations());
         const numPages = sourceDoc.numPages;
         for (let n = 1; n <= numPages; n++) {
           const pageSegments = await buildJsonSegmentsForPage(n);
@@ -193,7 +194,7 @@ app.exportJsonBtn.addEventListener('click', async () => {
         };
         const dotIdx = app.currentFileName.lastIndexOf('.');
         const baseName = dotIdx > 0 ? app.currentFileName.substring(0, dotIdx) : app.currentFileName || 'document';
-        if(app.mergeApi.unmergeLocked||app.jsonFileInput.dataset.importing)return;
+        if(app.jsonFileInput.dataset.importing||importedTexts!==sourceTexts||app.mergeRecordSerial!==sourceSerial||outlineState!==JSON.stringify(app.outline.snapshotTranslations())){app.setStatus('JSON 生成期间文档发生变化，请重新导出。');return;}
         app.downloadBlob(JSON.stringify(jsonData, null, 2), `${baseName}.json`, 'application/json');
         app.setStatus(`✅ 已导出 JSON · ${segments.length} 个文本段`);
       } catch (err) {
@@ -368,6 +369,12 @@ app.jsonFileInput.addEventListener('change', async e => {
               return;
             }
           }
+          // Validate before asking for fonts or mutating either content map.
+          const seenIds=new Set();
+          for(const row of segments){
+            if(!row||typeof row.id!=='string'||typeof row.text!=='string'||seenIds.has(row.id))throw new Error('JSON 文本段格式无效或 ID 重复，未修改正文和大纲。');
+            seenIds.add(row.id);
+          }
           // New exports use element; legacy files may still carry isOutline.
           const isBookmark = row => row.element === 'bookmark'
             || (row.element == null && row.isOutline === true);
@@ -380,6 +387,22 @@ app.jsonFileInput.addEventListener('change', async e => {
             app.setStatus(`📥 已导入 JSON · 更新 ${count} 条大纲`);
             return;
           }
+          if(!pageRows.length)throw new Error('JSON 没有可导入的正文或大纲，未修改任何内容。');
+          const normalized=await normalizeImportedSegments(pageRows,data.idScheme);
+          const sourceCounts=new Map(),mergeIds=new Set(app.mergeRecords.map(record=>record.dataId));
+          let recognized=0;
+          for(const row of normalized.segments){
+            const match=/^p([1-9]\d*)-(?:([1-9]\d*)|m([1-9]\d*)|a-(.+))$/.exec(row.id);
+            if(!match||+match[1]>sourceDoc.numPages)throw new Error('JSON 中存在无效的正文 ID，未修改正文和大纲。');
+            const number=+match[1];
+            if(match[2]){
+              if(!sourceCounts.has(number))sourceCounts.set(number,(await app.getPageTextContent(number)).items.filter(item=>item.str?.trim()).length);
+              if(+match[2]>sourceCounts.get(number))throw new Error('JSON 的正文 ID 超出原文范围，未修改正文和大纲。');
+              recognized++;
+            }else if(match[3]){if(!mergeIds.has(row.id))throw new Error('JSON 的合并 ID 与当前进度不匹配，请先完成对应智能合并或恢复匹配进度；正文和大纲未修改。');recognized++;}
+            else {if(!(await getPageAnnotationTexts(number)).some(item=>item.id===row.id))throw new Error('JSON 的链接文字 ID 与当前 PDF 不匹配，未修改正文和大纲。');recognized++;}
+          }
+          if(!recognized)throw new Error('JSON 中没有与当前正文或合并区域匹配的 ID，未修改正文和大纲。');
           // 确认前不写入文本映射、不修改合并状态，也不开始或清空历史队列。
           hideImportLoading();
           const selection=await app.fontSettings.choose();
@@ -391,8 +414,8 @@ app.jsonFileInput.addEventListener('change', async e => {
           app.mergeApi.mergeSelectRect?.remove();
           app.mergeApi.mergeSelectRect=null;
           mutated=true;
-          importedTexts = new Map();
-          const normalized = await normalizeImportedSegments(pageRows, data.idScheme);
+          // Partial re-imports update their IDs; omitted translations survive.
+          importedTexts = new Map(previous);
           if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
           for (const seg of normalized.segments) {
             if (seg && seg.id != null) {

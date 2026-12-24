@@ -26,7 +26,7 @@ test('预览展示数量、页码、原因并安全显示文本；定位高亮�
 test('无目标时点击全部应用只显示提示；Esc关闭；有目标时只在确认后返回提交许可',async()=>{
  const f=fixture();try{
   let result=f.api.confirm({reports:f.reports.slice(1),count:0})
-  f.dialog.querySelector('[data-confirm]').click()
+  assert.equal(f.dialog.querySelector('[data-confirm]').disabled,true)
   assert.equal(f.dialog.querySelector('[data-message]').textContent,'没有剩余目标区域可应用。')
   assert.equal(f.dialog.open,true)
   f.dialog.dispatchEvent(new f.window.Event('cancel',{cancelable:true}));assert.equal(await result,false)

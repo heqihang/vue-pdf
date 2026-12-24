@@ -18,13 +18,22 @@ const getSafeReplacementRegion = async (pageNum, sources, box, options = {}) => 
       if(!first)return {...box,singleLine:!!options.singleLine,alignment:'left'};
       const size = options.size || Math.max(1, Math.hypot(first.transform[0],first.transform[1]),Math.hypot(first.transform[2],first.transform[3]));
       const [x0,y0,x1,y1] = page.view, height = y1-y0;
-      let left = x0+.5, right = x1-.5, bottom = height-y0-.5;
+      const rightGap=options.rightGap??.5;
+      let left = x0+.5, right = x1-rightGap, bottom = height-y0-.5;
+      if(options.rightGap!=null){
+        // The viewer's page border can put the native viewport edge outside
+        // the visible paper. Use the same screen edge as manual/smart sizing.
+        const div=app.pdfViewer?.getPageView(pageNum-1)?.div,rect=div?.getBoundingClientRect();
+        const layer=div?.querySelector('.textLayer')?.getBoundingClientRect();
+        const scale=app.getPageScale?.(pageNum)||1;
+        if(rect?.width>0){const origin=layer?.width>0?layer.left:rect.left+(div.clientLeft||0);right=Math.min(right,x0+(rect.right-origin)/scale-rightGap);}
+      }
       const upright = Math.abs(first.transform[1])<.01 && Math.abs(first.transform[2])<.01;
       if (!upright) {
         // 旋转文字沿自身基线计算可用长度，限制在原文长度和页面边缘内。
         const ux=first.transform[0]/size,uy=first.transform[1]/size,origin=first.transform.slice(4);
         let width=Math.max(0,box.width);
-        for(const [u,at,min,max] of [[ux,origin[0],x0+.5,x1-.5],[uy,origin[1],y0+.5,y1-.5]])if(Math.abs(u)>.001)width=Math.min(width,Math.max(0,((u>0?max:min)-at)/u));
+        for(const [u,at,min,max] of [[ux,origin[0],x0+.5,x1-rightGap],[uy,origin[1],y0+.5,y1-.5]])if(Math.abs(u)>.001)width=Math.min(width,Math.max(0,((u>0?max:min)-at)/u));
         for(const other of items)if(!own.has(other)){
           const dx=other.transform[4]-origin[0],dy=other.transform[5]-origin[1],along=dx*ux+dy*uy,cross=Math.abs(dx*uy-dy*ux);
           if(along>size*.3&&cross<size*.3)width=Math.min(width,Math.max(0,along-.5));
@@ -37,12 +46,17 @@ const getSafeReplacementRegion = async (pageNum, sources, box, options = {}) => 
       if(cell){
         // 仅换字体的原文保持原起点和已有宽度；不能把原有裁剪路径的内边距再次扣除。
         left=Math.max(left,options.allowTouch?Math.min(box.x,cell.left+x0+.5):cell.left+x0+.5);
-        right=Math.min(right,options.allowTouch?Math.max(originalRight,cell.right+x0-.5):cell.right+x0-.5);
+        right=Math.min(right,options.allowTouch?Math.max(originalRight,cell.right+x0-.5):cell.right+x0-rightGap);
         bottom=Math.min(bottom,cell.bottom-y0-.25);
       }
       if(!cell && page.rotate%360===0){
-        const rules=replacementCellCache.get(pageNum).edges.filter(edge=>edge.bottom-edge.top<.5&&edge.left+x0<=box.x+.5&&edge.right+x0>=originalRight-.5&&Math.abs(edge.top-y0-box.top)<size*4);
-        if(rules.length){const nearest=rules.sort((a,b)=>Math.abs(a.top-y0-box.top)-Math.abs(b.top-y0-box.top))[0];left=Math.max(left,nearest.left+x0+.5);right=Math.min(right,nearest.right+x0-.5);}
+        const rules=replacementCellCache.get(pageNum).edges.filter(edge=>edge.bottom-edge.top<.5&&edge.left+x0<=box.x+.5&&edge.right+x0>=originalRight-.5);
+        // A nearby header/footer rule is not a cell boundary for free text.
+        // Use open-sided rows only when matching rules enclose this frame.
+        const enclosing=rules.filter(upper=>upper.bottom-y0<=box.top+.25
+          &&rules.some(lower=>lower.top-y0>=originalBottom-.25
+            &&Math.abs(upper.left-lower.left)<.5&&Math.abs(upper.right-lower.right)<.5));
+        if(enclosing.length){const upper=enclosing.sort((a,b)=>b.top-a.top)[0];left=Math.max(left,upper.left+x0+.5);right=Math.min(right,upper.right+x0-rightGap);}
       }
       const firstBaseline=Math.max(...sources.map(item=>item.transform[5]));
       const lastBaseline=Math.min(...sources.map(item=>item.transform[5]));
@@ -56,12 +70,12 @@ const getSafeReplacementRegion = async (pageNum, sources, box, options = {}) => 
         // option is a vertical obstacle, not a new right edge for this field.
         const beside=baseline>=lastBaseline-rowTolerance&&baseline<=firstBaseline+rowTolerance;
         if((beside||x>=originalRight-.25||r<=box.x+.1)&&top<originalBottom-.1&&end>box.top+.1){
-          if(x>=originalRight-.25)right=Math.min(right,x-(options.allowTouch?0:.6));
+          if(x>=originalRight-.25)right=Math.min(right,x-(options.rightGap??(options.allowTouch?0:.6)));
           if(r<=box.x+.1)left=Math.max(left,r+(options.allowTouch&&r<=box.x+.01?0:.6));
         }
         if(baseline<lastBaseline-rowTolerance&&r>box.x+.1&&x<originalRight-.1)bottom=Math.min(bottom,top-.25);
       }
-      if(options.rightOnly)return {...box,width:Math.max(box.width,right-box.x),alignment:'left'};
+      if(options.rightOnly)return {...box,width:Math.max(0,right-box.x),alignment:'left'};
       const originalCenter=box.x+box.width/2,center=cell?(cell.left+cell.right)/2+x0:(x0+x1)/2;
       const centered=options.expand && Math.abs(originalCenter-center)<size*.3;
       const rightAligned=options.expand&&!centered&&box.x>x0+(x1-x0)*.6&&options.color==='rgb(0, 0, 0)';
@@ -79,7 +93,9 @@ const fitImportedRight = async (pageNum,sources,frame,text,font,size,leading,opt
       const probe=width=>layoutFixedPdfText(text,font,size,leading,Math.max(0,width-inset),frame.height,options);
       const initial=probe(frame.width);
       if(!initial.incomplete)return {...initial,width:frame.width};
-      const safe=await getSafeReplacementRegion(pageNum,sources,frame,{size,rightOnly:true});
+      // Screen-space gutter, converted once to the PDF coordinate system.
+      const rightGap=10/(app.getPageScale?.(pageNum)||1);
+      const safe=await getSafeReplacementRegion(pageNum,sources,frame,{size,rightOnly:true,rightGap});
       let maximum=safe.width;
       const own=new Set(sources),content=await app.getPageTextContent(pageNum),items=content.items.filter(i=>i.str?.trim());
       // Merged regions can extend past their original component text.
@@ -88,9 +104,9 @@ const fitImportedRight = async (pageNum,sources,frame,text,font,size,leading,opt
         const r=record.replacementFixed;
         const x=r?.x??record.leftPt,top=r?.top??record.topPt,height=r?.height??record.heightPt;
         if(x>=frame.x+frame.width-.2&&top<frame.top+frame.height-.1&&top+height>frame.top+.1)
-          maximum=Math.min(maximum,Math.max(frame.width,x-frame.x-.6));
+          maximum=Math.min(maximum,Math.max(0,x-frame.x-rightGap));
       }
-      if(maximum<=frame.width+.001)return {...initial,width:frame.width};
+      if(maximum<=frame.width+.001)return {...probe(maximum),width:maximum,autoExpanded:Math.abs(maximum-frame.width)>.001};
       let width=maximum;
       if(!probe(maximum).incomplete){
         let low=frame.width,high=maximum;
@@ -123,8 +139,13 @@ const isRequiredMarkerSource = (item,appearance) => {
 
 // Form input guides are structural glyphs. A replacement font may have a
 // deeper underscore or wider bar; unchanged guides keep the native artwork.
-const isUnchangedFormGuide = (original,text) => original===text
-      && /[_|¦]/u.test(original) && /^[\s_|¦‐‑–—−-]+$/u.test(original);
+const isUnchangedFormGuide = (original,text) => {
+      // JSON translators may insert spaces after ':' / '.' or trim the source.
+      // Only whitespace is insignificant: every structural glyph must match.
+      const shape=value=>String(value??'').replace(/\s/gu,'');
+      return /[_|¦]/u.test(original) && /^[\s_|¦‐‑–—−.:：．*＊∗-]+$/u.test(original)
+        && shape(original)===shape(text);
+    };
 
 const fitUnchangedInkFrame = (frame,metric,text,size,baseline) => {
       const ink=metric.inkBoundsAtSize?.(text,size);

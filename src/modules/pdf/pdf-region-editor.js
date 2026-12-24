@@ -769,13 +769,20 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       event.preventDefault();event.stopImmediatePropagation();
       if(!app.regionResize?.keyboardPending)select(element);
       contextTarget={element,id:regionId(element),ids:selectedIds.has(regionId(element))?[...selectedIds]:[regionId(element)],pageNum:Number(element.closest('.page')?.dataset.pageNumber),doc:app.pdfDoc};
-      smartProcess.hidden=!contextTarget.ids.some(id=>findRegion(id,editable)?.dataset.textOverflow==='1');
+      smartProcess.hidden=!contextTarget.ids.some(id=>needsSmartFit(findRegion(id,editable)));
       menu.hidden=false;
       const rect=menu.getBoundingClientRect();
       Object.assign(menu.style,{left:Math.max(4,Math.min(event.clientX,window.innerWidth-rect.width-4))+'px',top:Math.max(4,Math.min(event.clientY,window.innerHeight-rect.height-4))+'px'});
       menu.querySelector('button').focus({preventScroll:true});
     },true);
-    // Fixed origin: right first, then down, then the largest readable font.
+    const needsSmartFit=element=>{
+      if(!element)return false;
+      if(element.dataset.textOverflow==='1')return true;
+      const page=element.closest('.page');if(!page)return false;
+      const box=PDFRegionHit.rect(element,getComputedStyle(element)),paper=page.getBoundingClientRect();
+      return box.right>paper.right-10+.1||box.left<paper.left+1;
+    };
+    // Right first, then extend left, then grow vertically, then reduce font.
     const chooseSmartFit=({frame,style,fits,minSize,dimensions,leftRoom=0})=>{
       const {width,height,singleLine}=frame,{fontSize:size,lineHeight:leading}=style;
       const original={width,height};
@@ -786,14 +793,17 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         for(let i=0;i<17;i++){const mid=(low+high)/2;if(ok(mid))high=mid;else low=mid;}
         return high;
       };
-      const right=dimensions.reduce((w,d)=>d.height>=height?Math.max(w,d.width):w,width);
-      if(right>width&&test(make(right,height))){
+      const right=dimensions.reduce((w,d)=>d.height>=height?Math.max(w,d.width):w,0);
+      if(right>=width&&test(make(right,height))){
         const w=minimize(width,right,w=>test(make(w,height)));
         return make(Math.min(right,w+.02),height);
       }
-      if(leftRoom>0&&test(make(right+leftRoom,height))){
-        const w=Math.min(right+leftRoom,minimize(right,right+leftRoom,w=>test(make(w,height)))+.02);
-        return {...make(w,height),shiftLeft:w-right};
+      // Test the shifted candidate, not an unshifted box of the same width:
+      // the latter crosses the right edge and incorrectly rejects left growth.
+      const leftCandidate=w=>({...make(w,height),shiftLeft:Math.max(0,w-right)});
+      if(leftRoom>0&&right+leftRoom>=width&&test(leftCandidate(right+leftRoom))){
+        const w=Math.min(right+leftRoom,minimize(Math.max(width,right),right+leftRoom,w=>test(leftCandidate(w)))+.02);
+        return leftCandidate(w);
       }
       // Before wrapping, use the available width. Narrowing a multiline
       // result afterwards would undo the user's horizontal expansion.
@@ -830,7 +840,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         for(let i=0;i<17;i++){const mid=(low+high)/2;if(test(scaled(mid)))low=mid;else high=mid;}
         if(!best||low>best.size+.005){
           const c=scaled(low);
-          const w=minimize(width,d.width,w=>test({...c,width:w}));
+          const w=minimize(Math.min(width,d.width),d.width,w=>test({...c,width:w}));
           c.width=Math.min(d.width,w+.02);
           const h=minimize(height,d.height,h=>test({...c,height:h}));
           c.height=Math.min(d.height,h+.02);
@@ -841,13 +851,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     // Compute safe right/bottom limits in the same coordinate space as the
     // visible neighbors. An existing overlap may not grow into a new strip.
-    const getSmartFitDimensions=({frame,origin,scale,obstacles,maxRight,maxBottom,gutter=1})=>{
+    const getSmartFitDimensions=({frame,origin,scale,obstacles,maxRight,maxBottom,gutter=10})=>{
       const {width,height}=frame;
       const coreRight=origin.left+width*scale,coreBottom=origin.top+height*scale;
       const rightRoom=Math.min(maxRight,...obstacles.filter(r=>r.right>coreRight&&r.bottom>origin.top&&r.top<coreBottom).map(r=>r.left-gutter));
-      const widths=new Set([width,Math.max(width,(rightRoom-origin.left)/scale)]);
+      const available=Math.max(0,(rightRoom-origin.left)/scale);
+      const widths=new Set([Math.min(width,available),available]);
       for(const r of obstacles)if(r.bottom>coreBottom&&r.right>coreRight&&r.left>coreRight&&r.left<rightRoom)widths.add((r.left-origin.left-gutter)/scale);
-      return [...widths].filter(w=>w>=width).map(w=>{
+      return [...widths].filter(w=>w>0&&w<=available).map(w=>{
         const right=origin.left+w*scale;
         const bottomRoom=Math.min(maxBottom,...obstacles.filter(r=>r.bottom>coreBottom&&r.right>origin.left&&r.left<right).map(r=>r.top-gutter));
         return {width:w,height:Math.max(height,(bottomRoom-origin.top)/scale)};
@@ -882,8 +893,19 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const smartFitRegion=async (id,valid)=>{
       let current,previous,wasEdited,changed=false;
       try{
-        const element=findRegion(id,editable);
-        if(!element||element.dataset.textOverflow!=='1')return {unchanged:true};
+        let element=findRegion(id,editable);
+        // Preview updates temporarily hide every span. Measuring neighbors in
+        // that state produces an empty obstacle list and a fit that rolls back
+        // as soon as the refreshed preview makes those neighbors visible.
+        const pendingPage=element?.closest('.page');
+        if(pendingPage?.hasAttribute('data-pdf-preview-pending')){
+          await app.refreshImportedPageBackgrounds(Number(pendingPage.dataset.pageNumber));
+          if(!valid())return;
+          element=findRegion(id,editable);
+          if(element?.closest('.page')?.hasAttribute('data-pdf-preview-pending'))
+            return {error:'页面预览尚未就绪，请稍后重试。'};
+        }
+        if(!needsSmartFit(element))return {unchanged:true};
         current=await resolve(element);
         if(!current||!valid())return;
         const {frame,style,text,pageNum,scale,base,record}=current;
@@ -905,7 +927,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const neighbors=neighboringFrames(element);
         const beforeBox=PDFRegionHit.rect(element,getComputedStyle(element));
         const obstacles=neighbors.map(({rect})=>rect);
-        const dimensions=[];let leftRoom=0,safeBottom=paper.bottom-2,safeTop=paper.top+2;
+        const dimensions=[];let leftRoom=0,safeLeft=paper.left+2,safeRight=paper.right-10,safeBottom=paper.bottom-2,safeTop=paper.top+2;
         if(resizable){
           const pdfPage=await app.pdfDoc.getPage(pageNum);
           await app.getReplacementRules(pageNum);
@@ -916,9 +938,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           const cell=pdfPage.rotate%360===0&&(app.getReplacementCell(pageNum,left,left+frame.width,baseline)
             ||app.getReplacementCell(pageNum,left,left,baseline));
           const layer=(element.closest('.textLayer')||page).getBoundingClientRect();
-          const maxRight=Math.min(paper.right,cell?layer.left+cell.right*scale:paper.right)-Math.max(2,style.fontSize*scale*.06);
+          const maxRight=Math.min(paper.right,cell?layer.left+cell.right*scale:paper.right)-10;
           const maxBottom=Math.min(paper.bottom,cell?layer.top+cell.bottom*scale:paper.bottom)-2;
-          safeBottom=maxBottom;
+          safeBottom=maxBottom;safeRight=maxRight;
+          safeLeft=Math.max(paper.left,cell?layer.left+cell.left*scale:paper.left)+1;
           safeTop=Math.max(paper.top,cell?layer.top+cell.top*scale:paper.top)+2;
           // Native circles and required stars stay at their original coordinates.
           if(!Number.isFinite(base.markerLeftPt)){
@@ -938,9 +961,12 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         // upward before accepting it, and include every neighbor in fit search.
         const placement=c=>{
           const shift=Math.max(c.shiftUp||0,(origin.top+c.height*scale-safeBottom)/scale,0);
+          // Wrapping removes the single-line choice-row rule, restoring the
+          // border's 2px top overhang. Include it before choosing a candidate.
+          const borderTop=element.dataset.choiceRow==='1'&&!c.singleLine?-2:Math.min(0,beforeBox.top-origin.top);
           const box={left:origin.left-(c.shiftLeft||0)*scale,right:origin.left-(c.shiftLeft||0)*scale+c.width*scale,
-            top:origin.top-shift*scale,bottom:origin.top-shift*scale+c.height*scale};
-          if(box.top<safeTop-.1||box.bottom>safeBottom+.1)return null;
+            top:origin.top-shift*scale+borderTop,bottom:origin.top-shift*scale+c.height*scale};
+          if(box.left<safeLeft-.1||box.right>safeRight+.1||box.top<safeTop-.1||box.bottom>safeBottom+.1)return null;
           for(const rect of obstacles){
             const before=overlapExtent(beforeBox,rect),after=overlapExtent(box,rect);
             if(after.width>.5&&after.height>.5&&(after.width>before.width+.5||after.height>before.height+.5))return null;
@@ -961,6 +987,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const painted=findRegion(current.id);
         if(!painted)throw new Error('未找到处理后的区域，已恢复原排版。');
         const renderedBox=PDFRegionHit.rect(painted,getComputedStyle(painted));
+        if(renderedBox.left<safeLeft-.5||renderedBox.right>safeRight+.5)throw new Error('调整后会越出页面或单元格，已恢复原排版。');
         if(neighboringFrames(painted).some(({rect})=>{
           const before=overlapExtent(beforeBox,rect),after=overlapExtent(renderedBox,rect);
           // Ignore shared edges and subpixel border rounding, but do not

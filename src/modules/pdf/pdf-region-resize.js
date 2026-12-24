@@ -104,7 +104,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       for(const end of [0,isX?info.frame.height:info.frame.width]){
         const x=isX?info.frame.width:end,y=isX?end:info.frame.height;
         const px=g.origin.x+(a*x+c*y)*scale,py=g.origin.y+(b*x+d*y)*scale;
-        for(const [velocity,base,min,max]of [[(isX?a:c)*scale,px,page.left+.5,page.right-.5],[(isX?b:d)*scale,py,page.top+.5,page.bottom-.5]]){
+        for(const [velocity,base,min,max]of [[(isX?a:c)*scale,px,page.left+.5,page.right-10],[(isX?b:d)*scale,py,page.top+.5,page.bottom-.5]]){
           if(Math.abs(velocity)<.00001)continue;
           const first=(min-base)/velocity,last=(max-base)/velocity;
           lo=Math.max(lo,Math.min(first,last));hi=Math.min(hi,Math.max(first,last));
