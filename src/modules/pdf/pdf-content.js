@@ -231,12 +231,27 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
       }
     };
 
-const loadEditablePdf = async () => {
-      const sourceDoc = app.pdfDoc, doc = await PDFLib.PDFDocument.load(app.pdfBuffer || await sourceDoc.getData());
+// 预览只读源文档按 PDF 实例共享解析；每次编辑只复制目标页，绝不修改缓存源。
+const previewSourceDocuments=new WeakMap();
+const loadEditablePdf = async (options={}) => {
+      const sourceDoc=app.pdfDoc,sourceBytes=app.pdfBuffer;
+      const loadSource=async()=>{
+      const doc = await PDFLib.PDFDocument.load(sourceBytes || await sourceDoc.getData());
       for (const [index, page] of doc.getPages().entries()) {
         try { const size = page.getSize();if (!(size.width > 0 && size.height > 0)) throw new Error('Invalid page box'); }
         catch { const original = await sourceDoc.getPage(index + 1), [left, bottom, right, top] = original.view;page.setMediaBox(left, bottom, right - left, top - bottom);page.setCropBox(left, bottom, right - left, top - bottom); }
       }
+      return doc;
+      };
+      const pageNum=options.pageNum;
+      if(!Number.isInteger(pageNum)||pageNum<1||pageNum>sourceDoc.numPages)return loadSource();
+      let pending=previewSourceDocuments.get(sourceDoc);
+      if(!pending){
+        pending=loadSource().catch(error=>{previewSourceDocuments.delete(sourceDoc);throw error;});
+        previewSourceDocuments.set(sourceDoc,pending);
+      }
+      const source=await pending,doc=await PDFLib.PDFDocument.create();
+      const [page]=await doc.copyPages(source,[pageNum-1]);doc.addPage(page);
       return doc;
     };
 

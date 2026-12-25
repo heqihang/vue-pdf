@@ -781,7 +781,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(element.dataset.textOverflow==='1')return true;
       const page=element.closest('.page');if(!page)return false;
       const box=PDFRegionHit.rect(element,getComputedStyle(element)),paper=page.getBoundingClientRect();
-      return box.right>paper.right-10+.1||box.left<paper.left+1;
+      if(box.right>paper.right-10+.1||box.left<paper.left+1)return true;
+      // 完整文字也可能已压到表格行线；边线检查不局限于红色溢出标记。
+      const pageNum=Number(page.dataset.pageNumber),scale=app.getPageScale?.(pageNum)||1;
+      const layer=(element.closest('.textLayer')||page).getBoundingClientRect();
+      const model=app.overflowApi.getLayout(element),css=getComputedStyle(element);
+      const baseline=layer.height/scale-((element.getBoundingClientRect().top-layer.top)/scale+(model?.baselineOffset??parseFloat(css.fontSize)*.8/scale));
+      const cell=app.getReplacementCell?.(pageNum,(box.left-layer.left)/scale,(box.right-layer.left)/scale,baseline);
+      return !!cell&&(box.top<layer.top+cell.top*scale+2-.1||box.bottom>layer.top+cell.bottom*scale-2+.1);
     };
     // Right first, then extend left, then grow vertically, then reduce font.
     const chooseSmartFit=({frame,style,fits,minSize,dimensions,leftRoom=0})=>{
@@ -843,7 +850,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           const c=scaled(low);
           const w=minimize(Math.min(width,d.width),d.width,w=>test({...c,width:w}));
           c.width=Math.min(d.width,w+.02);
-          const h=minimize(height,d.height,h=>test({...c,height:h}));
+          const h=minimize(Math.min(height,d.height),d.height,h=>test({...c,height:h}));
           c.height=Math.min(d.height,h+.02);
           best={...c,shiftUp:d.shiftUp?Math.min(d.shiftUp,Math.max(0,c.height-(d.height-d.shiftUp))):0};
         }
@@ -862,7 +869,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return [...widths].filter(w=>w>0&&w<=available).map(w=>{
         const right=origin.left+w*scale;
         const bottomRoom=Math.min(maxBottom,...obstacles.filter(r=>r.bottom>coreBottom&&r.right>origin.left&&r.left<right).map(r=>r.top-gutter));
-        return {width:w,height:Math.max(height,(bottomRoom-origin.top)/scale)};
+        return {width:w,height:Math.max(0,(bottomRoom-origin.top)/scale)};
       });
     };
     const overlapExtent=(a,b)=>{
@@ -988,7 +995,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const painted=findRegion(current.id);
         if(!painted)throw new Error('未找到处理后的区域，已恢复原排版。');
         const renderedBox=PDFRegionHit.rect(painted,getComputedStyle(painted));
-        if(renderedBox.left<safeLeft-.5||renderedBox.right>safeRight+.5)throw new Error('调整后会越出页面或单元格，已恢复原排版。');
+        if(renderedBox.left<safeLeft-.5||renderedBox.right>safeRight+.5||renderedBox.top<safeTop-.5||renderedBox.bottom>safeBottom+.5)throw new Error('调整后会越出页面或单元格，已恢复原排版。');
         if(neighboringFrames(painted).some(({rect})=>{
           const before=overlapExtent(beforeBox,rect),after=overlapExtent(renderedBox,rect);
           // Ignore shared edges and subpixel border rounding, but do not
@@ -1070,15 +1077,15 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       open(element).catch(err=>app.setStatus(`无法打开区域设置：${err.message}`));
     },true);
     const canNavigate=()=>canEdit()&&!!app.pdfDoc&&(!busy||app.regionResize?.keyboardPending)&&!dialog.open&&!app.mergeMode&&!app.unmergeMode&&!app.smartMerge.running&&!app.regionResize?.dragging&&!marquee?.active;
-    const pageRegions=page=>{
-      app.boundaries?.refresh();decorateAll(page);
-      const seen=new Set();
+    const pageRegions=(page,redOnly=false)=>{
+      app.boundaries?.refresh(page);decorateAll(page);
+      const seen=new Set(),rects=new Map();
       return [...page.querySelectorAll(selector)].filter(element=>{
-        if(!editable(element))return false;
+        if(!editable(element)||redOnly&&element.dataset.textOverflow!=='1')return false;
         const css=getComputedStyle(element),rect=element.getBoundingClientRect(),id=regionId(element);
         if(css.display==='none'||css.visibility==='hidden'||css.visibility==='collapse'||css.opacity==='0'||(rect.width<=0&&element.dataset.textOverflow!=='1')||rect.height<=0||seen.has(id))return false;
-        seen.add(id);return true;
-      }).map(element=>({element,rect:element.getBoundingClientRect()}))
+        seen.add(id);rects.set(element,rect);return true;
+      }).map(element=>({element,rect:rects.get(element)}))
         .sort((a,b)=>a.rect.top-b.rect.top||a.rect.left-b.rect.left).map(item=>item.element);
     };
     const redBoundaryMessage=direction=>direction>0?'没有下一个红框。':'没有上一个红框。';
@@ -1092,9 +1099,15 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const step=direction||1;
       let fullyScanned=true;
       for(let number=start;number>=1&&number<=doc.numPages;number+=step){
-        const layer=await app.smartMerge.ensurePageTextLayer(number);
+        const layer=await app.smartMerge.ensurePageTextLayer(number,{preserveRendering:true});
         if(!valid())return false;
-        const page=app.pdfViewer.getPageView(number-1)?.div;
+        let page=app.pdfViewer.getPageView(number-1)?.div;
+        // 跨页只等待该页现有的替换预览，避免在临时隐藏的文字层中漏过红框。
+        if(page?.hasAttribute('data-pdf-preview-pending')){
+          await app.refreshImportedPageBackgrounds(number);
+          if(!valid())return false;
+          page=app.pdfViewer.getPageView(number-1)?.div;
+        }
         if(redOnly&&(!layer||!page)){
           fullyScanned=false;
           if(number===start)return true;
@@ -1102,7 +1115,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
         if(page){
           if(redOnly)app.overflowApi.scan(page);
-          const regions=pageRegions(page),found=direction&&number===start&&fromId?regions.findIndex(element=>regionId(element)===fromId):-1;
+          const regions=pageRegions(page,redOnly),found=direction&&number===start&&fromId?regions.findIndex(element=>regionId(element)===fromId):-1;
           const index=direction===0?0:(found>=0?found:direction>0?-1:regions.length)+direction;
           if(redOnly&&number===start&&(found<0||regions[found].dataset.textOverflow!=='1'))return true;
           let next=regions[index];
@@ -1161,7 +1174,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         event.preventDefault();event.stopImmediatePropagation();
         const status=app.statusEl?.textContent;
         if(status===redBoundaryMessage(-1)||status===redBoundaryMessage(1))app.setStatus('');
-        navigationQueue.push({direction:event.key===' '?0:event.shiftKey||event.key==='['?-1:1,redOnly,
+        // 长按仅保留一个同方向的重复请求，手动逐次按键仍逐次切换。
+        const direction=event.key===' '?0:event.shiftKey||event.key==='['?-1:1;
+        if(event.repeat&&navigationQueue.some(request=>request.direction===direction&&request.redOnly===redOnly))return;
+        navigationQueue.push({direction,redOnly,
           boundaryFrom:redOnly&&!event.repeat?selectedId:null});void navigate();return;
       }
       if(event.key!=='Enter')return;

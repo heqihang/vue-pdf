@@ -212,8 +212,10 @@ const generateEditedPdf = async (options={}) => {
         const cached=revisions.get(revisionKey);revisions.delete(revisionKey);revisions.set(revisionKey,cached);
         return cached;
       }
-      const pdfLibDoc = await app.loadEditablePdf();
-      const pages = pdfLibDoc.getPages();
+      const isolatedPreview=!!(options.preview&&onlyPage);
+      const pdfLibDoc = await app.loadEditablePdf(isolatedPreview?{pageNum:onlyPage}:{});
+      // 保留原页码索引供编辑逻辑使用，预览文档本身只含目标页。
+      const pages = isolatedPreview?{[onlyPage-1]:pdfLibDoc.getPage(0)}:pdfLibDoc.getPages();
       const fontCache = new Map();
       const imageCache = new Map();
       let vectorTextCount = 0;
@@ -446,12 +448,7 @@ const generateEditedPdf = async (options={}) => {
 
       pdfLibDoc.setProducer('PDF Viewer');
       setPdfOpenFirstPage(pdfLibDoc);
-      let outputDoc=pdfLibDoc;
-      if(options.preview&&onlyPage){
-        // 编辑预览只序列化这一页，完整文档仍在导出时按原顺序生成。
-        outputDoc=await PDFLib.PDFDocument.create();
-        const [page]=await outputDoc.copyPages(pdfLibDoc,[onlyPage-1]);outputDoc.addPage(page);
-      }
+      const outputDoc=pdfLibDoc;
       // 对象流可压缩新增的页面指令和资源索引；不影响 PDF 阅读器兼容性。
       const result = {
         bytes: await outputDoc.save({

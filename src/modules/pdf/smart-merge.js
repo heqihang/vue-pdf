@@ -1945,10 +1945,17 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
       };
     };
     /** 后台完成指定页的文本层，不等待浏览器绘制帧或可见页队列。 */
-    const ensurePageTextLayer = async pageNum => {
+    const ensurePageTextLayer = async (pageNum,{preserveRendering=false}={}) => {
       if (!app.pdfViewer || !app.pdfDoc) return null;
       const pageView = app.pdfViewer.getPageView(pageNum - 1);
       if (!pageView) return null;
+      // 键盘导航复用已完成的文本层；智能合并仍沿用后台重启逻辑。
+      if(preserveRendering&&pageView.textLayer?.renderingDone){
+        const refreshTask=pageTextLayerRefreshTasks.get(pageNum);
+        if(refreshTask)await refreshTask;
+        const layer=pageView.div?.querySelector('.textLayer'),rect=layer?.getBoundingClientRect();
+        if(rect?.width>0&&rect.height>0)return layer;
+      }
       const bus = app.eventBus;
       const renderingQueue = pageView.renderingQueue;
       let timeout = null;
@@ -1969,7 +1976,8 @@ import { pdfjsLib } from '@/services/pdf-runtime.js'
 
         // 开始合并之前已经启动的绘制可能仍挂着原生动画帧。重新启动未完成页，
         // 保证本页所有后续绘制都使用合并期间的后台调度器。
-        if (pageView.renderingState === 1 || pageView.renderingState === 2) pageView.reset();
+        if (!preserveRendering&&(pageView.renderingState === 1 || pageView.renderingState === 2)) pageView.reset();
+        if(preserveRendering&&pageView.renderingState===2)pageView.resume?.();
         if (pageView.renderingState === 0) await pageView.draw();
         if (pageView.textLayer && pageView.textLayer.renderingDone) textReady = true;
         if (!textReady) {

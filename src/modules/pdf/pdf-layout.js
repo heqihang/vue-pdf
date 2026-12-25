@@ -399,20 +399,45 @@ const getReplacementRules = pageNum => {
       return replacementRuleCache.get(pageNum);
     };
 
+// 一条表格横线可能由多个相接的列线段组成，先拼接再识别真实行边界。
+const getCellRowEdges = geometry => {
+      if(geometry.rowEdges)return geometry.rowEdges;
+      const rows=[];
+      const horizontal=geometry.edges.filter(edge=>edge.bottom-edge.top<.5).sort((a,b)=>a.top-b.top||a.left-b.left);
+      for(const edge of horizontal){
+        let row=rows.at(-1);
+        if(!row||Math.abs(row.y-edge.top)>.25){row={y:edge.top,segments:[]};rows.push(row);}
+        row.segments.push(edge);
+      }
+      const merged=[];
+      for(const row of rows){
+        let last;
+        for(const edge of row.segments.sort((a,b)=>a.left-b.left)){
+          if(last&&edge.left<=last.right+.75)last.right=Math.max(last.right,edge.right);
+          else{last={left:edge.left,right:edge.right,top:row.y,bottom:row.y};merged.push(last);}
+        }
+      }
+      return geometry.rowEdges=merged;
+    };
 const getReplacementCell = (pageNum, left, right, baseline) => {
       const geometry = replacementCellCache.get(pageNum);
       if (!geometry) return null;
       const y = geometry.height - baseline, x = (left + right) / 2;
       const boxes = geometry.boxes.filter(box => box.left <= left + 1 && box.right >= right - 1 && box.top < y && box.bottom > y);
-      if (boxes.length) return boxes.sort((a, b) => (a.right - a.left) * (a.bottom - a.top) - (b.right - b.left) * (b.bottom - b.top))[0];
+      const outer=boxes.sort((a,b)=>(a.right-a.left)*(a.bottom-a.top)-(b.right-b.left)*(b.bottom-b.top))[0];
       const vertical = geometry.edges.filter(edge => edge.right - edge.left < .5 && edge.top < y && edge.bottom > y);
       const a = vertical.filter(edge => edge.left < x).sort((a, b) => b.left - a.left)[0],
         b = vertical.filter(edge => edge.right > x).sort((a, b) => a.right - b.right)[0];
-      if (!a || !b || a.right > left + 1 || b.left < right - 1) return null;
-      const horizontal = geometry.edges.filter(edge => edge.bottom - edge.top < .5 && edge.left <= a.right + 1 && edge.right >= b.left - 1);
+      const sidePair=a&&b&&a.right<=left+1&&b.left>=right-1;
+      if(!outer&&!sidePair)return null;
+      const cellLeft=outer?Math.max(outer.left,sidePair?a.right:outer.left):a.right;
+      const cellRight=outer?Math.min(outer.right,sidePair?b.left:outer.right):b.left;
+      const horizontal = getCellRowEdges(geometry).filter(edge => edge.left <= cellLeft + 1 && edge.right >= cellRight - 1);
       const top = horizontal.filter(edge => edge.top < y).sort((a, b) => b.top - a.top)[0]?.top,
         bottom = horizontal.filter(edge => edge.bottom > y).sort((a, b) => a.bottom - b.bottom)[0]?.bottom;
-      return top != null && bottom != null ? {left: a.right, right: b.left, top, bottom} : null;
+      const cellTop=outer?Math.max(outer.top,top??outer.top):top;
+      const cellBottom=outer?Math.min(outer.bottom,bottom??outer.bottom):bottom;
+      return cellTop!=null&&cellBottom!=null&&cellBottom>cellTop?{left:cellLeft,right:cellRight,top:cellTop,bottom:cellBottom}:null;
     };
 
 const paragraphRuleShifts = new Map();
