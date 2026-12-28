@@ -364,12 +364,29 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const resolveRow=async(row,source,records)=>{
       if(row.id===source.id)return source;
       const saved=overrides.get(row.id),record=records.get(row.id);
-      const model=record?.replacementFixed||(await app.getPlainReplacementLayouts(row.page)).get(row.id);
+      const model=record?record.replacementFixed:(await app.getPlainReplacementLayouts(row.page)).get(row.id);
       if(model&&!model.preserveRequiredMarker&&!model.preserveNativeSource){
         return {id:row.id,pageNum:row.page,doc:source.doc,scale:app.getPageScale(row.page),
           frame:{...(record?{x:record.leftPt,top:record.topPt}:{}),...model,...saved?.frame},
           style:{fontSize:saved?.fontSize??model.fontSize,lineHeight:saved?.lineHeight??model.lineHeight,
             letterSpacing:saved?.letterSpacing||0,wordSpacing:saved?.wordSpacing||0,positionBaseline:saved?.positionBaseline??model.baselineOffset}};
+      }
+      // 原样保留的标记直接读取 PDF 几何；禁止逐个渲染离屏页面。
+      const index=Number(/^p\d+-(\d+)$/.exec(row.id)?.[1]);
+      if(index||record){
+        const page=await app.pdfDoc.getPage(row.page),content=await app.getPageTextContent(row.page);
+        const item=content.items.filter(item=>item.str?.trim())[index?index-1:app.getMergeSourceIndices(record)[0]-1];
+        if(item?.transform){
+          const size=record?.fontSizePt||Math.hypot(item.transform[0],item.transform[1])||Math.abs(item.height)||1;
+          const ascent=content.styles?.[item.fontName]?.ascent??.8;
+          const frame={x:record?.leftPt??item.transform[4],top:record?.topPt??page.view[3]-page.view[1]-item.transform[5]-ascent*size,
+            width:record?.widthPt??Math.abs(item.width),height:record?.heightPt??size,
+            singleLine:record?(record.originalLines?.length||1)<=1:true,...saved?.frame};
+          return {id:row.id,pageNum:row.page,doc:source.doc,scale:app.getPageScale(row.page),frame,
+            nativeMove:!!saved?.nativeMove||!saved&&!record,
+            style:{fontSize:saved?.fontSize??size,lineHeight:saved?.lineHeight??record?.lineHeightPt??size,
+              letterSpacing:saved?.letterSpacing||0,wordSpacing:saved?.wordSpacing||0,positionBaseline:saved?.positionBaseline??ascent*size}};
+        }
       }
       // 兼容尚未建立替换模型的早期恢复文件，仅渲染命中的页。
       const layer=await app.smartMerge.ensurePageTextLayer(row.page);
@@ -404,6 +421,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         frame[coordinate]=(current.frame[coordinate]||0)-(current.frame[offset]||0)+(source.frame[offset]||0)*ratio;
         frame[offset]=(source.frame[offset]||0)*ratio;
       }
+      if(source.nativeMove&&current.nativeMove&&Math.abs(source.style.fontSize*ratio-current.style.fontSize)<.001)return {...current.style,moveOnly:true,nativeMove:true,frame};
       for(const dimension of ['width','height'])frame[dimension]=source.frame[dimension]*ratio;
       frame.singleLine=source.frame.singleLine;
       return {...updatedStyle(current,{fontSize:source.style.fontSize*ratio,lineHeight:source.style.lineHeight*ratio}),frame};
@@ -493,23 +511,35 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(!canEdit())throw new Error('编辑状态已变化，请重新预览。');
         batchLoading.hidden=false;progress('正在应用已确认的匹配结果…');
         const selectedMatches=matches.filter(({row})=>selectedPage===null?!appliedPages.has(row.page):row.page===selectedPage);
-        if(!selectedMatches.length)return;
+        if(!selectedMatches.length){batchLoading.hidden=true;return;}
         const updates=[],prepared=new Set();
         for(const {row,source:template}of selectedMatches){
-          if(!prepared.has(row.page)){await app.prepareImportedReplacementLayouts(row.page);prepared.add(row.page);valid();}
+          if(!prepared.has(row.page)){
+            progress(`正在准备匹配结果：${updates.length} / ${selectedMatches.length} 个区域…`);
+            await app.yieldPdfUi();valid();
+            prepared.add(row.page);valid();
+          }
           const current=await resolveRow(row,template,records);valid();
           if(!current)throw new Error(`无法读取文字区域 ${row.id}。`);
           const value=appliedStyle(template,current);validate(value);
           updates.push({id:row.id,value,pageNum:row.page});
+          if(updates.length%16===0){await app.yieldPdfUi();valid();}
         }
         // 先收集并校验全部目标，再一次性提交；历史中只产生一步。
         finishHistory=app.sessionApi?.begin(selectedPage===null?'全部应用':`应用第 ${selectedPage} 页`,{recordUnchanged:true});
         for(const {id,value,pageNum}of updates){set(id,value);changedPages.add(pageNum);}
+        const viewport=app.viewerContainer.getBoundingClientRect();
+        const visibleView=view=>{
+          if(!view?.canvas?.width||!view.textLayer?.renderingDone)return false;
+          if(!view.div||!viewport.height||!viewport.width)return true;
+          const rect=view.div.getBoundingClientRect();
+          return rect.bottom>viewport.top&&rect.top<viewport.bottom&&rect.right>viewport.left&&rect.left<viewport.right;
+        };
         let painted=0;
         for(const pageNum of changedPages){
           progress(`正在更新相同内容：${++painted} / ${changedPages.size} 页…`);
           const view=app.pdfViewer.getPageView(pageNum-1);
-          if(view?.canvas?.width&&view.textLayer?.renderingDone)await refresh({doc,pageNum});
+          if(visibleView(view))await refresh({doc,pageNum});
           else app.invalidateImportedBackground(pageNum);
           valid();await app.yieldPdfUi();valid();
         }
@@ -528,7 +558,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           if(changedPages.size){
             overrides.clear();edited.clear();for(const [id,value]of before.overrides)overrides.set(id,value);for(const id of before.edited)edited.add(id);
             for(const pageNum of changedPages){
-              try{const view=app.pdfViewer.getPageView(pageNum-1);if(view?.canvas?.width&&view.textLayer?.renderingDone)await refresh({doc,pageNum});else app.invalidateImportedBackground(pageNum);}
+              try{const view=app.pdfViewer.getPageView(pageNum-1),viewport=app.viewerContainer.getBoundingClientRect(),rect=view?.div?.getBoundingClientRect();
+                if(view?.canvas?.width&&view.textLayer?.renderingDone&&(!rect||!viewport.height||rect.bottom>viewport.top&&rect.top<viewport.bottom))await refresh({doc,pageNum});else app.invalidateImportedBackground(pageNum);await app.yieldPdfUi();}
               catch(restoreError){console.warn('批量排版恢复失败:',restoreError);}
               if(doc!==app.pdfDoc)break;
             }
