@@ -29,6 +29,19 @@ const structuralRole=(a,b)=>{
 };
 export const PDFRegionGroup=Object.freeze({
   key:contentKey,
+  // 同文单选必须属于相同版式槽位；仅文字相同不能证明是同一区域。
+  sameRegion(a,b){
+    if(!validRow(a)||!validRow(b)||!structuralRole(a,b))return false;
+    const x=a.role?.region,y=b.role?.region;
+    if(!x||!y)return false;
+    if(Math.abs(x.x-y.x)>.018||Math.abs(x.y-y.y)>.045)return false;
+    if(!!x.cell!==!!y.cell)return false;
+    if(x.cell){
+      for(const [key,tolerance]of [['left',.018],['right',.018],['top',.045],['bottom',.045]])
+        if(Math.abs(x.cell[key]-y.cell[key])>tolerance)return false;
+    }
+    return true;
+  },
   // 单选也保留原始同排上下文；只用于定位，不扩大实际修改范围。
   context(id,rows){
     const source=rows.find(row=>row.id===id);
@@ -89,7 +102,7 @@ export const PDFRegionGroup=Object.freeze({
         used.add(first.row.id);pairs.push({template,...first});
       }
       if(pairs.length!==templates.length){reject(ambiguous?'ambiguous':'missing');continue;}
-      if(!cellTopology(pairs)){reject('structure');continue;}
+      if(!cellTopology(pairs)||pairs.some(pair=>pair.template.role&&pair.row.role&&!structuralRole(pair.template,pair.row))){reject('structure');continue;}
       const exactCount=pairs.filter(pair=>pair.exact).length,anchors=new Set(pairs.filter(pair=>pair.exact).map(pair=>pair.template.key));
       const fullStructure=pairs.every(pair=>structuralRole(pair.template,pair.row))
         &&(templates.length>=3||templates.every(row=>row.role?.cell));

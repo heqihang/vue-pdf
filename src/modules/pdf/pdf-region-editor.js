@@ -411,6 +411,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const cell=page.rotate%360===0?app.getReplacementCell?.(pageNum,left-page.view[0],right-page.view[0],first.transform[5]-page.view[1]):null;
         const role={kind:record?'merged':annotation?'annotation':'text',size,angle:Math.atan2(first.transform[1],first.transform[0]),
           width:right-left,lines:record?.originalLines?.length||1,cell:cell?{left:cell.left,right:cell.right,top:cell.top,bottom:cell.bottom}:null};
+        const pageWidth=page.view[2]-page.view[0],pageHeight=page.view[3]-page.view[1];
+        role.region={x:(anchor.x-page.view[0])/pageWidth,y:anchor.y/pageHeight,
+          cell:cell?{left:cell.left/pageWidth,right:cell.right/pageWidth,top:cell.top/pageHeight,bottom:cell.bottom/pageHeight}:null};
         return [{...row,key:textKey(row.text),anchor,role}];
       });
     };
@@ -494,9 +497,15 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
               for(const pair of pairs)if(sources.has(pair.sourceId))appendMatch(byId.get(pair.targetId),sources.get(pair.sourceId));
             }
           }
-          // 已改字单选仍兼容原有同文匹配；上下文定位到的目标优先，避免重复提交。
-          if(!group&&changedSourceCount){
-            for(const row of rows)if(row.replaced&&textKey(row.text)===key)appendMatch(row,source);
+          // 上下文匹配不再回退为“整份文档同文全选”。独立区域还需校验原始槽位。
+          if(!group&&changedSourceCount&&!contextual){
+            const candidates=await groupRows(number,rows,pageRecords(number));valid();
+            const template=originalRows.find(row=>row.id===source.id);
+            const sameText=candidates.filter(row=>row.replaced&&textKey(row.text)===key);
+            const eligible=template?sameText.filter(row=>PDFRegionGroup.sameRegion(template,row)):[];
+            if(eligible.length===1)appendMatch(eligible[0],source);
+            else if(eligible.length>1)report.issues.push('同一区域存在多个候选，无法唯一对应；本页未修改。');
+            if(sameText.length>eligible.length)report.issues.push(`排除 ${sameText.length-eligible.length} 个同文但版式区域不同的候选。`);
           }
           const found=matches.slice(matchStart);report.ids=found.map(match=>match.row.id);report.texts=found.map(match=>match.row.text);
           if(!report.ids.length&&!report.issues.length)report.issues.push(group||contextual?'未找到相对位置及结构可可靠对应的完整组合；本页未修改。':'未找到内容相同且实际替换过文字的区域；本页未修改。');
