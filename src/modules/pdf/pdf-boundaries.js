@@ -17,7 +17,20 @@
       const native = !replaced || value === span.dataset.jsonOriginalText;
       const contentWidth = parseFloat(css.width), height = parseFloat(css.height);
       const target = [0,0,0,0];
-      const editable = !span.matches('[data-text-overflow="1"],[data-region-custom="1"],[data-fixed-replacement-frame="1"]');
+      const locked=span.dataset.fixedReplacementFrame==='1';
+      // 锁定的 JSON 单行框保留排版宽度，但仍需按实际字形收紧上下边线。
+      // 页面重绘时不能把已有的收紧量清零，否则日期/时间格式提示会被上一行边线穿过。
+      const rect=span.getBoundingClientRect(),custom=span.matches('[data-region-custom="1"]');
+      // 日期/时间标签即使以前手动拉伸过，也不能让装饰下边线压住独立的格式提示。
+      // 只收紧这类冲突的装饰边框；保留实际编辑框及其他手动区域的尺寸。
+      const formatHint=text=>/^\s*[(（][yYmMdDhHsS:/ .-]+[)）]\s*$/u.test(text);
+      const formatConflict=locked&&custom&&!formatHint(value)&&[...span.closest?.('.textLayer')?.querySelectorAll('span[data-id]')||[]].some(other=>{
+        if(other===span||!formatHint(other.textContent))return false;
+        const hint=other.getBoundingClientRect();
+        return hint.top>rect.top+size*.4&&hint.top<rect.bottom&&Math.abs(hint.left-rect.left)<size*.7;
+      });
+      const editable = !span.matches('[data-text-overflow="1"]')&&(!custom||formatConflict)
+        &&(!locked||Number(span.dataset.regionLines||1)<=1&&!/[\r\n]/.test(value));
       const length = (v, whole, fallback) => v.endsWith('%') ? parseFloat(v)*whole/100 : v ? parseFloat(v) : fallback;
       const boxLeft = length(css.getPropertyValue('--span-boundary-left').trim(),contentWidth,0);
       const boxWidth = length(css.getPropertyValue('--span-boundary-width').trim(),contentWidth,contentWidth);
@@ -60,14 +73,14 @@
           target[1]=inkX-boxLeft-boxWidth;
         }
       }
-      const rect = span.getBoundingClientRect();
       const sx = rect.width/contentWidth, sy = rect.height/height;
       const m = css.transform.match(/^matrix\(([^)]+)\)$/)?.[1].split(',').map(Number);
       const upright = css.transform === 'none' || (m && m[0]>0 && m[3]>0 && Math.abs(m[1])+Math.abs(m[2])<.001);
       const box = {left:rect.left+boxLeft*sx,right:rect.left+(boxLeft+boxWidth)*sx,top:rect.top+boxTop*sy,bottom:rect.bottom};
+      if(locked){target[0]=0;target[1]=0;}
       const change = target.map((v,i)=>v>.5 || (i===3 && v<-.5) ? Math.ceil(v) : 0);
       const wanted = {left:box.left-change[0]*sx,right:box.right+change[1]*sx,top:box.top-change[2]*sy,bottom:box.bottom+change[3]*sy};
-      return {span,rect,box,wanted,change,sx,sy,originalInk:!replaced&&!/[\r\n]/.test(value)&&!/^[_|\s]+$/u.test(value),valid:editable && upright && sx>0 && sy>0 && Number.isFinite(box.right+box.top)};
+      return {span,rect,box,wanted,change,sx,sy,locked,originalInk:!replaced&&!/[\r\n]/.test(value)&&!/^[_|\s]+$/u.test(value),valid:editable && upright && sx>0 && sy>0 && Number.isFinite(box.right+box.top)};
     };
     // Native text is painted on the PDF canvas. Its embedded glyphs can have
     // a different descent from the browser font used by the invisible text layer.
@@ -199,7 +212,7 @@
             next.top = top;
             next.bottom = bottom;
           }
-          if(next.right-next.left>=Math.min(4,rect.width*.5)){
+          if(!entry.locked&&next.right-next.left>=Math.min(4,rect.width*.5)){
             change[0]=(box.left-next.left)/sx;change[1]=(next.right-box.right)/sx;
           }
           if(next.bottom-next.top>=Math.min(6,rect.height*.5)){
