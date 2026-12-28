@@ -445,6 +445,7 @@ const reset = options => {
       const previousPdfDoc = pdfDoc;
       pdfLoadingTask = null;
       pdfDoc = null;
+      jsonApi?.cancelImport();
       exportedPdf = false;
       fontSettingsApi.reset();regionResizeApi.reset();regionEditorApi.reset();
       destroyPdfResource(previousLoadingTask, previousPdfDoc);
@@ -474,7 +475,7 @@ const reset = options => {
       app.importedBackgroundTouchedPages.clear();
       app.importedTexts.clear();
       for (const {face} of app.importedFontFaces.values()) if (face) document.fonts?.delete(face);
-      app.importedFontFaces.clear();app.jsonImportSequence++;
+      app.importedFontFaces.clear();
       app.originalPdfFontObjects.clear();
       app.importedFontPreparation = null;
       mergeApi.mergeRecords = [];

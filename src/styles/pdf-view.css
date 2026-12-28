@@ -241,7 +241,7 @@
             /* 仅把顶部装饰边框外扩 2px，不挪动文字或改变 PDF 排版框。 */
             top:var(--original-frame-top,calc(var(--span-boundary-top,-2px) - var(--glyph-frame-top,0px)));
             width:var(--original-frame-width,calc(var(--span-boundary-width,100%) + var(--glyph-frame-left,0px) + var(--glyph-frame-right,0px)));
-            height:var(--original-frame-height,calc(100% - var(--span-boundary-top,-2px) + var(--glyph-frame-top,0px) + var(--glyph-frame-bottom,0px)));
+            height:calc(var(--original-frame-height,calc(100% - var(--span-boundary-top,-2px) + var(--glyph-frame-top,0px) + var(--glyph-frame-bottom,0px))) + var(--region-frame-bottom-gap,0px));
             box-sizing:border-box;
             border:1px solid var(--region-frame-color,#2563eb);
             outline:none;
@@ -730,8 +730,9 @@
         #viewerContainer.show-span-boundaries:is(.merge-mode,.unmerge-mode) .page span[data-span-boundary="1"],
         #viewerContainer.show-span-boundaries [data-region-pointer="1"] { cursor:pointer !important; }
         /* 完整单行为蓝框，多行为绿框；溢出继续使用红框。 */
-        .pdfViewer [data-region-editable="1"] { --region-frame-color:#059669; }
-        .pdfViewer [data-region-editable="1"][data-region-lines="1"] { --region-frame-color:#2563eb; }
+        .pdfViewer [data-region-editable="1"] { --region-frame-color:#059669; --region-frame-bottom-gap:2px; }
+        .pdfViewer [data-region-editable="1"][data-region-lines="1"] { --region-frame-color:#2563eb; --region-frame-bottom-gap:0px; }
+        .pdfViewer [data-text-overflow="1"] { --region-frame-bottom-gap:0px; }
         #viewer.pdfViewer .page [data-region-editable="1"]:not([data-text-overflow="1"]) { outline:none !important; border-color:transparent !important; }
         .viewerContainer .page [data-region-editable="1"][data-region-custom="1"]::after { width:100%; left:0; }
         @media print { .pdfViewer [data-region-editable="1"]::after { display:none !important; } }

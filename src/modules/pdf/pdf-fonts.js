@@ -924,14 +924,15 @@ const getPolicyCandidates = category => {
 let replacementSubsetCorpus=null;
 const prepareReplacementSubsetCorpus=()=>{
       const sourceDoc=app.pdfDoc,imported=app.importedTexts,global=!!app.fontSettings?.enabled;
-      if(replacementSubsetCorpus?.doc===sourceDoc&&replacementSubsetCorpus.imported===imported&&replacementSubsetCorpus.global===global)return replacementSubsetCorpus.promise;
-      const entry={doc:sourceDoc,imported,global,text:null,promise:null};
+      const editedPages=app.regionEditor?.size?[...app.regionEditor.pages()].sort((a,b)=>a-b):[],pageKey=editedPages.join(',');
+      if(replacementSubsetCorpus?.doc===sourceDoc&&replacementSubsetCorpus.imported===imported&&replacementSubsetCorpus.global===global&&replacementSubsetCorpus.pageKey===pageKey)return replacementSubsetCorpus.promise;
+      const entry={doc:sourceDoc,imported,global,pageKey,text:null,promise:null};
       entry.promise=(async()=>{
         const parts=[...imported.values(),...(app.mergeRecords||[]).map(record=>record.mergedText),'...'];
-        if(global||app.regionEditor?.size)for(let pageNum=1;pageNum<=sourceDoc.numPages;pageNum++){
-          if(!global&&!app.regionEditor.pages().has(pageNum))continue;
+        // 字体仅用于已替换/已编辑的区域；未修改的 1933 页原文不需要重新收集。
+        for(const pageNum of editedPages){ 
           if(app.pdfDoc!==sourceDoc)throw new Error('PDF 已切换');
-          const content=await app.getPageTextContent(pageNum);for(const item of content.items)if(item.str)parts.push(item.str);
+          const content=await app.getPageTextContent(pageNum);if(app.pdfDoc!==sourceDoc)throw new Error('PDF 已切换');for(const item of content.items)if(item.str)parts.push(item.str);
         }
         entry.text=[...new Set(parts.join(''))].join('');return entry.text;
       })();replacementSubsetCorpus=entry;return entry.promise;

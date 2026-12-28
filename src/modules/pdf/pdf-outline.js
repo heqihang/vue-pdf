@@ -141,7 +141,7 @@ export const createPdfOutline = ({ document, toggle, panel, viewer }) => {
       const label = document.createElement(item.dest != null ? 'button' : 'span');
       label.className = 'pdf-outline-label';
       label.textContent = title;
-      labels.set(id, { label, branch, expandBranch });
+      labels.set(id, { label, branch, expandBranch, originalText:originalTitle(item) });
       if (item.dest != null) {
         label.type = 'button';
         label.addEventListener('click', async () => {
@@ -207,8 +207,15 @@ export const createPdfOutline = ({ document, toggle, panel, viewer }) => {
     segments: outlineSegments,
     snapshotTranslations: () => [...translations],
     async prepareTranslations(segments) {
-      const entries = new Map((await outlineSegments()).map(row => [row.id, row.text]));
-      return new Map(segments.filter(row => entries.has(row.id) && typeof row.text === 'string' && row.text.trim() && row.text !== entries.get(row.id)).map(row => [row.id, row.text]));
+      const active=doc,entries = new Map((await outlineSegments()).map(row => [row.id, row.text]));
+      if(active!==doc)throw new Error('PDF 已切换');
+      const changes=new Map();
+      for(const row of segments){
+        if(!entries.has(row.id))throw new Error('JSON 的大纲 ID 与当前 PDF 不匹配，未修改正文和大纲。');
+        if(typeof row.text!=='string'||!row.text.trim())throw new Error('JSON 的大纲标题不能为空，未修改正文和大纲。');
+        if(row.text!==entries.get(row.id))changes.set(row.id,row.text);
+      }
+      return changes;
     },
     applyTranslations(changes) {
       for (const [id, text] of changes) {
@@ -219,6 +226,15 @@ export const createPdfOutline = ({ document, toggle, panel, viewer }) => {
         rendered.branch?.setAttribute('aria-label', `展开或折叠：${text}`);
       }
       return changes.size;
+    },
+    restoreTranslations(saved) {
+      translations.clear();
+      for(const [id,text]of saved)translations.set(id,text);
+      for(const [id,rendered]of labels){
+        const text=translations.get(id)??rendered.originalText;
+        rendered.label.textContent=text;
+        rendered.branch?.setAttribute('aria-label',`展开或折叠：${text}`);
+      }
     },
     setViewLocation(location) {
       const nextPage = location?.pageNumber, top = location?.top;

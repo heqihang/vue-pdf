@@ -90,6 +90,7 @@
         const text=view.textLayer;
         const cancelledText=view.renderingState===3&&text&&!text.renderingDone&&
           Object.prototype.hasOwnProperty.call(text,'textLayerRenderTask')&&!text.textLayerRenderTask;
+        if(view.renderingState===3&&(!view.textLayer||view.textLayer.renderingDone))return;
         if(drawError||cancelledText||Date.now()>=deadline){
           if(recovered)throw drawError||new Error('页面渲染未能完成，请重新尝试撤销或重做。');
           if(drawError&&drawError.name!=='RenderingCancelledException')throw drawError;
@@ -97,7 +98,6 @@
           view.reset();
           continue;
         }
-        if(view.renderingState===3&&(!view.textLayer||view.textLayer.renderingDone))return;
         await new Promise(resolve=>scope.setTimeout(resolve,interval));
       }
     }finally{releaseView();release();}

@@ -83,7 +83,7 @@ export const PDFRegionGroupMove=Object.freeze({
           if(!info||info.pageNum!==own.pageNum||info.doc!==own.doc)throw new Error('只能整体移动同一页的区域。');
           const g=geometry(info),ghost=document.createElement('div'),clip=document.createElement('div'),erase=document.createElement('canvas');
           ghost.className='region-group-move-ghost';clip.className='region-group-move-text';erase.className='region-group-move-erase';ghost.hidden=true;
-          Object.assign(ghost.style,{width:info.frame.width*info.scale+'px',height:info.frame.height*info.scale+2+'px',transform:`matrix(${g.m.slice(0,4).join(',')},0,0)`,outlineColor:element.dataset.textOverflow==='1'?'#ef4444':element.dataset.regionLines==='1'?'#2563eb':'#059669'});
+          Object.assign(ghost.style,{width:info.frame.width*info.scale+'px',height:info.frame.height*info.scale+2+(element.dataset.regionLines!=='1'&&element.dataset.textOverflow!=='1'?2:0)+'px',transform:`matrix(${g.m.slice(0,4).join(',')},0,0)`,outlineColor:element.dataset.textOverflow==='1'?'#ef4444':element.dataset.regionLines==='1'?'#2563eb':'#059669'});
           ghost.append(clip);own.root.append(erase,ghost);own.entries.push({info,g,ghost,clip,erase});
         }
         own.resolveEntries();schedule(own);

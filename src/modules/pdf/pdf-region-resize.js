@@ -9,6 +9,8 @@ const scope = app.scope;
 const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame, MutationObserver } = scope;
     // 与实线边框相同的顶部外扩量；文本预览在 clip 内抵消此偏移。
     const frameTopGap=2;
+    // 绿色多行框只外扩装饰下沿，排版高度和 PDF 保存尺寸保持原值。
+    const frameBottomGap=info=>info.element.dataset.regionLines!=='1'&&info.element.dataset.textOverflow!=='1'?2:0;
     const overlay=document.createElement('div'),preview=document.createElement('div'),clip=document.createElement('div'),erase=document.createElement('canvas');
     overlay.className='region-resize-overlay';clip.className='region-resize-clip';preview.className='region-resize-preview';erase.className='region-resize-erase';
     overlay.hidden=erase.hidden=true;preview.hidden=true;clip.append(preview);overlay.append(clip);
@@ -57,7 +59,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const t=Math.max(0,Math.min(1,((event.clientX-a.x)*x+(event.clientY-a.y)*y)/length));
         return Math.hypot(event.clientX-a.x-t*x,event.clientY-a.y-t*y);
       };
-      const edges=[['x',point(w,-frameTopGap),point(w,h)],['y',point(0,h),point(w,h)]];
+      const bottom=h+frameBottomGap(info);
+      const edges=[['x',point(w,-frameTopGap),point(w,bottom)],['y',point(0,bottom),point(w,bottom)]];
       const nearest=edges.map(([axis,a,b])=>({axis,distance:distance(a,b)})).sort((a,b)=>a.distance-b.distance)[0];
       return nearest.distance<=7?nearest.axis:null;
     };
@@ -67,7 +70,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return Math.hypot(event.clientX-origin.x+m[2]*frameTopGap,event.clientY-origin.y+m[3]*frameTopGap)<=20?'move':edgeAt(info,event);
     };
     const position=(info,frame=info.frame,g=geometry(info))=>{
-      Object.assign(overlay.style,{left:`${g.origin.x-g.m[2]*frameTopGap}px`,top:`${g.origin.y-g.m[3]*frameTopGap}px`,width:`${frame.width*info.scale}px`,height:`${frame.height*info.scale+frameTopGap}px`,transform:`matrix(${g.m.slice(0,4).join(',')},0,0)`});
+      Object.assign(overlay.style,{left:`${g.origin.x-g.m[2]*frameTopGap}px`,top:`${g.origin.y-g.m[3]*frameTopGap}px`,width:`${frame.width*info.scale}px`,height:`${frame.height*info.scale+frameTopGap+frameBottomGap(info)}px`,transform:`matrix(${g.m.slice(0,4).join(',')},0,0)`});
       overlay.dataset.selected=info.element.dataset.regionSelected==='1'?'1':'0';
       overlay.dataset.incomplete=info.element.dataset.textOverflow==='1'?'1':'0';
       overlay.dataset.multiline=info.element.dataset.regionLines==='1'?'0':'1';
@@ -173,7 +176,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           if(!canvas||drag!==state||state.phase!=='drag'||state.suppressPreview)return;
           // 拖动持续产生新尺寸时也显示已完成的一帧，下一帧直接追上最新尺寸。
           const border=state.info.element.dataset.regionSelected==='1'?2:1;
-          Object.assign(clip.style,{inset:`${frameTopGap-border}px ${-border}px ${-border}px`});
+          Object.assign(clip.style,{inset:`${frameTopGap-border}px ${-border}px ${frameBottomGap(state.info)-border}px`});
           Object.assign(preview.style,{top:'0',height:`${layout.height*state.info.scale}px`});
           preview.replaceChildren(canvas);
           state.renderedKey=key;
@@ -336,7 +339,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         let outline=keyboardOutline;
         if(info.id!==base.id){outline=keyboardExtraOutlines.get(info.id);if(!outline){outline=document.createElement('div');outline.className='region-keyboard-outline';keyboardExtraOutlines.set(info.id,outline);document.body.append(outline);}}
         info.element.dataset.regionKeyboardActive='1';keyboardSources.add(info.element);
-        Object.assign(outline.style,{left:`${g.origin.x-g.m[2]*frameTopGap}px`,top:`${g.origin.y-g.m[3]*frameTopGap}px`,width:`${frame.width*info.scale}px`,height:`${frame.height*info.scale+frameTopGap}px`,transform:`matrix(${g.m.slice(0,4).join(',')},0,0)`,borderColor:info.element.dataset.textOverflow==='1'?'#ef4444':info.element.dataset.regionLines==='1'?'#2563eb':'#059669'});
+        Object.assign(outline.style,{left:`${g.origin.x-g.m[2]*frameTopGap}px`,top:`${g.origin.y-g.m[3]*frameTopGap}px`,width:`${frame.width*info.scale}px`,height:`${frame.height*info.scale+frameTopGap+frameBottomGap(info)}px`,transform:`matrix(${g.m.slice(0,4).join(',')},0,0)`,borderColor:info.element.dataset.textOverflow==='1'?'#ef4444':info.element.dataset.regionLines==='1'?'#2563eb':'#059669'});
         outline.hidden=false;
       }
       hide();

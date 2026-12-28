@@ -172,6 +172,7 @@ app.exportJsonBtn.addEventListener('click', async () => {
           const pageSegments = await buildJsonSegmentsForPage(n);
           if (app.pdfDoc !== sourceDoc) return;
           segments.push(...pageSegments);
+          if(n%8===0)await app.yieldPdfUi?.();
         }
         const outlineSegments = await app.outline.segments();
         if (app.pdfDoc !== sourceDoc) return;
@@ -205,7 +206,7 @@ app.exportJsonBtn.addEventListener('click', async () => {
 
 let importedTexts = new Map();
 
-let jsonImportSequence = 0;
+let jsonImportSequence = 0,activeImportReader=null;
 const importLoading=document.createElement('div');
 importLoading.className='history-loading';importLoading.dataset.jsonLoading='1';importLoading.hidden=true;
 importLoading.setAttribute('role','status');importLoading.setAttribute('aria-live','polite');
@@ -236,7 +237,7 @@ const applyImportedTexts = (pageNum,options={}) => {
         const number = Number(pageDiv.dataset.pageNumber);
         if ((importedTexts.size || app.regionEditor.size) && !app.plainReplacementLayoutCache.has(number)) {
           const sourceDoc = app.pdfDoc;
-          app.getPlainReplacementLayouts(number).then(() => app.prepareReplacementParagraphFlow(number)).then(() => { if (app.pdfDoc === sourceDoc) applyImportedTexts(number); }).catch(error => console.warn('替换文字宽度计算失败:', error));
+          app.getPlainReplacementLayouts(number).then(() => {if(app.pdfDoc === sourceDoc)return app.prepareReplacementParagraphFlow(number);}).then(() => { if (app.pdfDoc === sourceDoc) applyImportedTexts(number); }).catch(error => console.warn('替换文字宽度计算失败:', error));
         }
         const els = layer.querySelectorAll('*');
         const plainLayouts=app.plainReplacementLayoutCache.get(number)?.layouts;
@@ -337,14 +338,14 @@ app.jsonFileInput.addEventListener('change', async e => {
       }
       if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
       let finishHistory=null;
-      const reader=new FileReader();
+      const reader=new FileReader();activeImportReader=reader;
       app.jsonFileInput.dataset.importing = String(sequence);
       app.updateUnmergeBtn();
       importLoading.dataset.sequence=String(sequence);
       showImportLoading();
       reader.onload = async () => {
         let committed=false,mutated=false;
-        const previousUnmergeLocked = app.mergeApi.unmergeLocked, previous = new Map(importedTexts), previousFonts = app.fontSettings.snapshot(), previousRecords = app.mergeRecords.map(record => [record, record.mergedText]);
+        const previousUnmergeLocked = app.mergeApi.unmergeLocked, previous = new Map(importedTexts), previousFonts = app.fontSettings.snapshot(), previousRecords = app.mergeRecords.map(record => [record, record.mergedText]), previousOutline=app.outline?.snapshotTranslations?.();
         try {
           if (app.pdfDoc!==sourceDoc||sequence !== jsonImportSequence) return;
           const data = JSON.parse(String(reader.result).replace(/^\uFEFF/, ''));
@@ -383,7 +384,9 @@ app.jsonFileInput.addEventListener('change', async e => {
           const outlineChanges = outlineRows.length ? await app.outline.prepareTranslations(outlineRows) : new Map();
           if (app.pdfDoc !== sourceDoc || sequence !== jsonImportSequence) return;
           if (!pageRows.length && outlineRows.length) {
+            if(outlineChanges.size){finishHistory=app.sessionApi?.begin('导入 JSON 大纲');mutated=true;}
             const count = app.outline.applyTranslations(outlineChanges);
+            committed=outlineChanges.size>0;
             app.setStatus(`📥 已导入 JSON · 更新 ${count} 条大纲`);
             return;
           }
@@ -391,7 +394,10 @@ app.jsonFileInput.addEventListener('change', async e => {
           const normalized=await normalizeImportedSegments(pageRows,data.idScheme);
           const sourceCounts=new Map(),mergeIds=new Set(app.mergeRecords.map(record=>record.dataId));
           let recognized=0;
+          const canonicalIds=new Set();
           for(const row of normalized.segments){
+            if(canonicalIds.has(row.id))throw new Error('JSON 编号转换后存在重复 ID，未修改正文和大纲。');
+            canonicalIds.add(row.id);
             const match=/^p([1-9]\d*)-(?:([1-9]\d*)|m([1-9]\d*)|a-(.+))$/.exec(row.id);
             if(!match||+match[1]>sourceDoc.numPages)throw new Error('JSON 中存在无效的正文 ID，未修改正文和大纲。');
             const number=+match[1];
@@ -453,6 +459,7 @@ app.jsonFileInput.addEventListener('change', async e => {
             if(mutated){
               app.mergeApi.unmergeLocked=previousUnmergeLocked;
               importedTexts=previous;app.fontSettings.restore(previousFonts);
+              if(previousOutline)app.outline.restoreTranslations?.(previousOutline);
               for(const [record,text]of previousRecords)record.mergedText=text;
               app.invalidateImportedBackground();
               try{await app.prepareImportedReplacementLayouts();applyImportedTexts();await app.refreshImportedPageBackgrounds();}
@@ -464,6 +471,7 @@ app.jsonFileInput.addEventListener('change', async e => {
         } finally {
         // A successful import establishes the styling baseline. Neither the
         // import nor earlier merge operations may be undone across this boundary.
+        if(activeImportReader===reader)activeImportReader=null;
         finishHistory?.(false);
         if(committed&&app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.sessionApi.resetHistory();
         if(importLoading.dataset.sequence===String(sequence))hideImportLoading();
@@ -475,6 +483,7 @@ app.jsonFileInput.addEventListener('change', async e => {
         }
       };
       reader.onerror = () => {
+        if(activeImportReader===reader)activeImportReader=null;
         finishHistory?.(false);
         if(importLoading.dataset.sequence===String(sequence))hideImportLoading();
         if(app.jsonFileInput.dataset.importing!==String(sequence))return;
@@ -482,12 +491,20 @@ app.jsonFileInput.addEventListener('change', async e => {
         hideImportLoading();
         app.updateUnmergeBtn();
         e.target.value='';
-        app.setStatus('❌ JSON 文件读取失败');
+        if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.setStatus('❌ JSON 文件读取失败');
       };
       reader.onabort=reader.onerror;
       try{reader.readAsText(file, 'utf-8');}
       catch(error){reader.onerror();app.setStatus('❌ JSON 文件读取失败：'+error.message);}
     });
+
+const cancelImport = () => {
+      jsonImportSequence++;
+      const reader=activeImportReader;activeImportReader=null;
+      delete app.jsonFileInput.dataset.importing;
+      hideImportLoading();
+      if(reader?.readyState===1)reader.abort();
+    };
 
 const assignPageElementIds = (pageDiv, pageNum) => {
       pageDiv.setAttribute('data-id', `p${pageNum}-page`);
@@ -868,6 +885,7 @@ return {get normalizeImportedSegments(){return normalizeImportedSegments;},
 get pageAnnotationTextCache(){return pageAnnotationTextCache;},
 get buildJsonSegmentsForPage(){return buildJsonSegmentsForPage;},
 get importedTexts(){return importedTexts;},set importedTexts(value){importedTexts=value;},
+get cancelImport(){return cancelImport;},
 get jsonImportSequence(){return jsonImportSequence;},set jsonImportSequence(value){jsonImportSequence=value;},
 get applyImportedTexts(){return applyImportedTexts;},
 get assignPageElementIds(){return assignPageElementIds;},

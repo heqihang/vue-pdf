@@ -260,8 +260,11 @@ const getOriginalSourceBoxes = (pageNum, indices) => indices.map(index => pageSo
 const getPageTextContent = async pageNum => {
       if (!app.pdfDoc || !pageNum) return null;
       if (!pageTextContentCache.has(pageNum)) {
-        pageTextContentCache.set(pageNum, app.pdfDoc.getPage(pageNum).then(async page => {
+        const sourceDoc=app.pdfDoc;
+        const task=sourceDoc.getPage(pageNum).then(async page => {
           const content = await page.getTextContent();
+          // 切换文件或重建缓存后，旧任务不能写入新文件的原文字框缓存。
+          if(sourceDoc!==app.pdfDoc||pageTextContentCache.get(pageNum)!==task)return null;
           const boxes = new Map();
           let index = 0;
           for (const item of content.items) {
@@ -273,11 +276,14 @@ const getPageTextContent = async pageNum => {
           pageSourceCoverCache.set(pageNum, boxes);
           return content;
         }).catch(err => {
-          console.warn('读取 PDF 文本字体信息失败:', err);
-          pageTextContentCache.delete(pageNum);
-          pageSourceCoverCache.delete(pageNum);
+          if(sourceDoc===app.pdfDoc&&pageTextContentCache.get(pageNum)===task){
+            console.warn('读取 PDF 文本字体信息失败:', err);
+            pageTextContentCache.delete(pageNum);
+            pageSourceCoverCache.delete(pageNum);
+          }
           return null;
-        }));
+        });
+        pageTextContentCache.set(pageNum,task);
       }
       return pageTextContentCache.get(pageNum);
     };

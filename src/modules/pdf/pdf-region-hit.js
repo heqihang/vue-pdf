@@ -11,7 +11,8 @@ export const PDFRegionHit=Object.freeze({
     const left=custom?0:length(css.getPropertyValue('--span-boundary-left'),w,0),width=custom?w:length(css.getPropertyValue('--span-boundary-width'),w,w);
     const originX=raw.left-Math.min(0,a*w,c*h,a*w+c*h),originY=raw.top-Math.min(0,b*w,d*h,b*w+d*h);
     const top=length(css.getPropertyValue('--span-boundary-top'),h,-2);
-    const points=[[left,top],[left+width,top],[left,h],[left+width,h]].map(([x,y])=>({x:originX+a*x+c*y,y:originY+b*x+d*y}));
+    const bottom=h+length(css.getPropertyValue('--region-frame-bottom-gap'),h,0);
+    const points=[[left,top],[left+width,top],[left,bottom],[left+width,bottom]].map(([x,y])=>({x:originX+a*x+c*y,y:originY+b*x+d*y}));
     const x0=Math.min(...points.map(p=>p.x)),x1=Math.max(...points.map(p=>p.x)),y0=Math.min(...points.map(p=>p.y)),y1=Math.max(...points.map(p=>p.y));
     return {left:x0,right:x1,top:y0,bottom:y1,width:x1-x0,height:y1-y0};
   },

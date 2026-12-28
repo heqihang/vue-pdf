@@ -167,7 +167,7 @@ const createFixedPlainLayout = async (pageNum,id,text,sources,annotation) => {
         :await new Promise(resolve=>page.commonObjs.get(dominant.fontName,resolve));
       app.originalPdfFontObjects.set(dominant.fontName,font);
       const index=content.items.filter(item=>item.str?.trim()).indexOf(dominant)+1,appearance=(await app.getPageSourceAppearances(pageNum)).get(index);
-      if(!annotation&&sources.length===1&&isRequiredMarkerSource(item,appearance))
+      if(!annotation&&sources.length===1&&!app.regionEditor.has(id)&&isRequiredMarkerSource(item,appearance))
         return {id,item,text:item.str,lines:[item.str],preserveRequiredMarker:true,incomplete:false,truncated:false,clipped:false};
       if(!annotation&&sources.length===1&&!app.regionEditor.has(id)&&isUnchangedFormGuide(item.str,text))
         return {id,item,text:item.str,lines:[item.str],preserveNativeSource:true,incomplete:false,truncated:false,clipped:false};
@@ -652,6 +652,27 @@ const applyPlainImportedText = (el, newText, replacementLayout) => {
         app.markTextOverflow(el,null);
         return;
       }
+      // 原生文字只移动时，完整保留原来的文字层样式与行盒；
+      // 不经过替换字体的 lineHeight/min-height 分支，以免边框被自动撑高。
+      if(replacementLayout?.nativeShift){
+        const pageNum=Number(layer.closest('.page')?.dataset.pageNumber),viewport=app.pdfViewer?.getPageView(pageNum-1)?.viewport;
+        const source=replacementLayout.item.transform,shift=replacementLayout.nativeShift;
+        const before=viewport?.convertToViewportPoint(source[4],source[5]);
+        const after=viewport?.convertToViewportPoint(source[4]+shift.x,source[5]-shift.y);
+        const dx=before&&after?after[0]-before[0]:shift.x*app.getPageScale(pageNum);
+        const dy=before&&after?after[1]-before[1]:shift.y*app.getPageScale(pageNum);
+        el.textContent=el.dataset.jsonOriginalText??replacementLayout.text;
+        el.setAttribute('style',original.css);
+        el.style.left=`calc(${original.inlineLeft||original.left*layerRect.width+'px'} + ${dx}px)`;
+        el.style.top=`calc(${original.inlineTop||original.top*layerRect.height+'px'} + ${dy}px)`;
+        el.classList.remove('is-json-replaced');
+        delete el.dataset.preservedRequiredMarker;delete el.dataset.fixedReplacementFrame;
+        delete el.dataset.jsonSingleLine;delete el.dataset.jsonClipped;delete el.dataset.choiceRow;
+        el.dataset.jsonLogicalText=newText;
+        app.markTextOverflow(el,null);
+        return;
+      }
+      delete el.dataset.preservedRequiredMarker;
       el.textContent = replacementLayout?.lines?.join('\n') ?? replacementLayout?.text ?? newText;
       removePlainTextCover(el);el.dataset.jsonLogicalText=newText;
       if (newText === el.dataset.jsonOriginalText && !replacementLayout) {

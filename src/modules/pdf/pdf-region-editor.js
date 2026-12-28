@@ -11,7 +11,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const canEdit=()=>!!app.mergeApi?.unmergeLocked&&!app.jsonFileInput.dataset.importing&&app.viewerContainer.classList.contains('show-span-boundaries');
     const regionId=element=>element.dataset.id?.replace(/-replacement$/, '');
     // 溢出框可能窄到连省略号都无法显示；显示文本为空仍须允许调整。
-    const editable=element=>element.dataset.preservedRequiredMarker!=='1'&&!!regionId(element)&&(element.dataset.textOverflow==='1'||!!element.textContent.trim())
+    const editable=element=>!!regionId(element)&&(element.dataset.textOverflow==='1'||!!element.textContent.trim())
       &&(element.dataset.textOverflow==='1'||element.dataset.spanBoundary==='1'||element.classList.contains('is-merged')||edited.has(regionId(element)));
     let target = null, busy = false, generation = 0, opener = null, timer = null, selectedId = null, navigationEpoch = 0, navigating = false;
     const navigationQueue=[],selectedIds=new Set();
@@ -73,7 +73,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const lineCount=Number(element.dataset.mergeSelection)||app.overflowApi.getLayout(element)?.lines.length||element.textContent.split(/\r?\n/).length;
         const count=String(Math.max(1,lineCount));
         if(element.dataset.regionLines!==count)element.dataset.regionLines=count;
-        if(overrides.has(regionId(element))&&!overrides.get(regionId(element)).tightMove)element.dataset.regionCustom='1';else delete element.dataset.regionCustom;
+        if(overrides.has(regionId(element))&&!overrides.get(regionId(element)).tightMove&&!overrides.get(regionId(element)).nativeMove)element.dataset.regionCustom='1';else delete element.dataset.regionCustom;
       }else{delete element.dataset.regionLines;delete element.dataset.regionCustom;}
       if(active){
         if(!attributes.has(element))attributes.set(element,Object.fromEntries(['tabindex','role','title','aria-label','aria-disabled'].map(name=>[name,element.getAttribute?.(name)??null])));
@@ -199,7 +199,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(!id||!pageNum)return null;
       const record=app.mergeRecords.find(record=>record.dataId===id),layouts=await app.getPlainReplacementLayouts(pageNum);
       if(app.pdfDoc!==doc)return null;
-      const scale=app.getPageScale(pageNum),model=record?.replacementFixed||layouts.get(id)||app.overflowApi.getLayout(element);
+      const scale=app.getPageScale(pageNum),candidate=record?.replacementFixed||layouts.get(id)||app.overflowApi.getLayout(element);
+      // 原样保留的红色必填标记仅是保护哨兵，不含几何或字号；选中后按原生文字解析。
+      const model=candidate?.preserveRequiredMarker||candidate?.preserveNativeSource?null:candidate;
       const css=getComputedStyle(element),rect=element.getBoundingClientRect();
       const match=/^matrix\(([^)]+)\)$/.exec(css.transform||''),raw=match?match[1].split(',').map(Number):[1,0,0,1,0,0];
       const sx=Math.hypot(raw[0],raw[1])||1,sy=Math.hypot(raw[2],raw[3])||1;
@@ -363,7 +365,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(row.id===source.id)return source;
       const saved=overrides.get(row.id),record=records.get(row.id);
       const model=record?.replacementFixed||(await app.getPlainReplacementLayouts(row.page)).get(row.id);
-      if(model){
+      if(model&&!model.preserveRequiredMarker&&!model.preserveNativeSource){
         return {id:row.id,pageNum:row.page,doc:source.doc,scale:app.getPageScale(row.page),
           frame:{...(record?{x:record.leftPt,top:record.topPt}:{}),...model,...saved?.frame},
           style:{fontSize:saved?.fontSize??model.fontSize,lineHeight:saved?.lineHeight??model.lineHeight,
@@ -869,7 +871,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return [...widths].filter(w=>w>0&&w<=available).map(w=>{
         const right=origin.left+w*scale;
         const bottomRoom=Math.min(maxBottom,...obstacles.filter(r=>r.bottom>coreBottom&&r.right>origin.left&&r.left<right).map(r=>r.top-gutter));
-        return {width:w,height:Math.max(0,(bottomRoom-origin.top)/scale)};
+        // 绿色框下沿额外外扩 2px，候选高度须为这段装饰留出位置。
+        return {width:w,height:Math.max(0,(bottomRoom-origin.top-2)/scale)};
       });
     };
     const overlapExtent=(a,b)=>{
@@ -968,12 +971,13 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         // A source box may already cross its cell bottom. Move its contents
         // upward before accepting it, and include every neighbor in fit search.
         const placement=c=>{
-          const shift=Math.max(c.shiftUp||0,(origin.top+c.height*scale-safeBottom)/scale,0);
+          const bottomGap=c.singleLine?0:2;
+          const shift=Math.max(c.shiftUp||0,(origin.top+c.height*scale+bottomGap-safeBottom)/scale,0);
           // Wrapping removes the single-line choice-row rule, restoring the
           // border's 2px top overhang. Include it before choosing a candidate.
           const borderTop=element.dataset.choiceRow==='1'&&!c.singleLine?-2:Math.min(0,beforeBox.top-origin.top);
           const box={left:origin.left-(c.shiftLeft||0)*scale,right:origin.left-(c.shiftLeft||0)*scale+c.width*scale,
-            top:origin.top-shift*scale+borderTop,bottom:origin.top-shift*scale+c.height*scale};
+            top:origin.top-shift*scale+borderTop,bottom:origin.top-shift*scale+c.height*scale+bottomGap};
           if(box.left<safeLeft-.1||box.right>safeRight+.1||box.top<safeTop-.1||box.bottom>safeBottom+.1)return null;
           for(const rect of obstacles){
             const before=overlapExtent(beforeBox,rect),after=overlapExtent(box,rect);
