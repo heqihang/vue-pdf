@@ -273,7 +273,15 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const selectionSignature=()=>JSON.stringify([selectionKey(),[...app.regionEditor.selectedIds].sort()]);
     const keyboardQueue=[],keyboardWaiters=new Set();
     const notifyKeyboardSettled=()=>{if(!keyboardRunning&&!keyboardQueue.length){for(const resolve of keyboardWaiters)resolve();keyboardWaiters.clear();}};
-    const whenKeyboardSettled=()=>keyboardRunning||keyboardQueue.length?new Promise(resolve=>keyboardWaiters.add(resolve)):Promise.resolve();
+    const whenKeyboardSettled=(flush=false)=>{
+      const done=keyboardRunning||keyboardQueue.length?new Promise(resolve=>keyboardWaiters.add(resolve)):Promise.resolve();
+      // 批量操作已锁定新输入，但锁定前排队的方向键仍须先落实，不能被 editing 判定丢弃。
+      if(flush&&!keyboardRunning&&keyboardQueue.length){
+        if(keyboardFrame!=null){cancelAnimationFrame(keyboardFrame);keyboardFrame=null;}
+        void runKeyboard(true);
+      }
+      return done;
+    };
     const keyboardOutline=document.createElement('div');keyboardOutline.className='region-keyboard-outline';keyboardOutline.hidden=true;document.body.append(keyboardOutline);
     const keyboardExtraOutlines=new Map(),keyboardSources=new Set();
     let keyboardBase=null,keyboardLoad=null,keyboardPaint=null,keyboardRunning=false,keyboardEpoch=0,keyboardFrame=null;
@@ -353,12 +361,12 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         drawKeyboardSelection(base,selectionDraft(base,keyboardQueue.filter(task=>task.signature===signature&&task.doc===doc&&task.epoch===epoch)));
       }catch(error){console.warn('键盘边框预览失败：',error);}
     };
-    const runKeyboard=async()=>{
+    const runKeyboard=async(flushPending=false)=>{
       if(keyboardRunning||!keyboardQueue.length)return;keyboardRunning=true;
       const epoch=keyboardEpoch,doc=app.pdfDoc,id=selectionKey(),signature=selectionSignature();
       const valid=()=>epoch===keyboardEpoch&&doc===app.pdfDoc&&keyboardAllowed()&&signature===selectionSignature()&&!drag&&!groupMove.dragging;
       try{
-        if(!valid()||app.regionEditor.editing){keyboardQueue.length=0;return;}
+        if(!valid()||app.regionEditor.editing&&!flushPending){keyboardQueue.length=0;return;}
         const base=await getKeyboardBase(id,doc,epoch,signature);
         if(!base||!valid()){if(epoch===keyboardEpoch)keyboardQueue.length=0;return;}
         const tasks=keyboardQueue.splice(0).filter(task=>task.signature===signature&&task.doc===doc&&task.epoch===epoch);if(!tasks.length)return;

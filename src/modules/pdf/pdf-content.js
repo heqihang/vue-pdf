@@ -71,6 +71,46 @@ const importedBackgroundRenders = new Map();
 const importedBackgroundTouchedPages = new Set();
 const pageBackgrounds=new Map();
 
+// 修改数据不等于画面已更新。离屏但仍缓存着 canvas 的页面，进入视野时必须补绘。
+const dirtyImportedPreviewPages=new Set();
+let dirtyPreviewTimer=null,dirtyPreviewRun=null,dirtyPreviewAgain=false;
+const requestDirtyPreviewRefresh=()=>{
+      if(!dirtyImportedPreviewPages.size||dirtyPreviewTimer!==null)return;
+      dirtyPreviewTimer=setTimeout(()=>{
+        dirtyPreviewTimer=null;
+        refreshDirtyVisiblePages().catch(error=>console.warn('可见页替换预览更新失败:',error));
+      },0);
+    };
+const refreshDirtyVisiblePages=()=>{
+      if(dirtyPreviewRun){dirtyPreviewAgain=true;return dirtyPreviewRun;}
+      const doc=app.pdfDoc;
+      dirtyPreviewRun=(async()=>{
+        const area=app.viewerContainer?.getBoundingClientRect?.();
+        if(!doc||!area?.width||!area?.height)return;
+        const ready=[];
+        for(const number of dirtyImportedPreviewPages){
+          const view=app.pdfViewer?.getPageView?.(number-1),div=view?.div;
+          if(!div||div.isConnected===false||!view.canvas?.width||!view.textLayer?.renderingDone||view.renderingState!=null&&view.renderingState!==3)continue;
+          const rect=div.getBoundingClientRect();
+          if(rect.right>area.left&&rect.left<area.right&&rect.bottom>area.top&&rect.top<area.bottom)ready.push(number);
+        }
+        for(let i=0;i<ready.length;i+=2){
+          if(doc!==app.pdfDoc)return;
+          await Promise.all(ready.slice(i,i+2).map(number=>{
+            const version=importedBackgroundVersion;
+            return refreshImportedPageBackgrounds(number).catch(error=>{
+              // 新批次淘汰旧绘制不代表提交失败，保留脏标记供最新版本补绘。
+              if(doc===app.pdfDoc&&version===importedBackgroundVersion)throw error;
+            });
+          }));
+        }
+      })().finally(()=>{
+        dirtyPreviewRun=null;
+        if(dirtyPreviewAgain){dirtyPreviewAgain=false;requestDirtyPreviewRefresh();}
+      });
+      return dirtyPreviewRun;
+    };
+
 // 让耗时排版分批让出主线程，不依赖可见标签页的动画帧。
 const yieldPdfUi=()=>new Promise(resolve=>{
       if(typeof MessageChannel==='function'){
@@ -102,6 +142,13 @@ const invalidateImportedBackground = pageNum => {
       }
       importedBackgroundPromise=null;
       importedBackgroundLoadingTask?.destroy().catch(()=>{});importedBackgroundLoadingTask=null;
+      if(!scoped)dirtyImportedPreviewPages.clear();
+      if(scoped)dirtyImportedPreviewPages.add(pageNum);
+      app.forEachPageDiv?.(pageNum,pageDiv=>{
+        const number=Number(pageDiv.dataset.pageNumber),view=app.pdfViewer?.getPageView?.(number-1);
+        if(scoped||view?.canvas?.width||pageDiv.dataset.pdfPreview){dirtyImportedPreviewPages.add(number);pageDiv.dataset.pdfPreviewDirty='1';}
+      });
+      requestDirtyPreviewRefresh();
     };
 
 const buildImportedBackground = () => {
@@ -158,7 +205,8 @@ const buildImportedPageBackground = (pageNum,options={}) => {
 const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
       if (!app.pdfDoc || typeof pdfjsLib.getDocument !== 'function') return;
       const sourceDoc=app.pdfDoc,version=importedBackgroundVersion;
-      let background;
+      if(pageNum)dirtyImportedPreviewPages.add(pageNum);
+      let background,failed=false;
       try{
       background=await (pageNum?buildImportedPageBackground(pageNum,options):buildImportedBackground());
       if(!background||version!==importedBackgroundVersion||sourceDoc!==app.pdfDoc)return;
@@ -166,7 +214,11 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
       app.forEachPageDiv(pageNum,pageDiv=>pageDivs.push(pageDiv));
       const currentPage=app.pdfViewer?.currentPageNumber||pageNum||1;
       pageDivs.sort((a,b)=>Math.abs(Number(a.dataset.pageNumber)-currentPage)-Math.abs(Number(b.dataset.pageNumber)-currentPage));
-      const clearPending=pageDiv=>{if(pageDiv.dataset.pdfPreviewPending===String(version))delete pageDiv.dataset.pdfPreviewPending;};
+      const clearPending=pageDiv=>{
+        if(version!==importedBackgroundVersion||sourceDoc!==app.pdfDoc)return;
+        if(pageDiv.dataset.pdfPreviewPending===String(version))delete pageDiv.dataset.pdfPreviewPending;
+        dirtyImportedPreviewPages.delete(Number(pageDiv.dataset.pageNumber));delete pageDiv.dataset.pdfPreviewDirty;
+      };
       // 当前页优先，每批最多绘制两页，避免离屏页面挤占绘制资源。
       for(let offset=0;offset<pageDivs.length;offset+=2){
         if(version!==importedBackgroundVersion||sourceDoc!==app.pdfDoc)return;
@@ -186,11 +238,11 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
           const key=`${version}:${canvas.width}:${canvas.height}:${view.viewport.scale}:${view.viewport.rotation}`;
           const prior=importedBackgroundRenders.get(number);
           if(prior?.canvas===canvas&&prior.key===key){
-            tasks.push(prior.promise.then(()=>{if(version===importedBackgroundVersion&&sourceDoc===app.pdfDoc)clearPending(pageDiv);}));
+            tasks.push(prior.promise.then(()=>{if(prior.complete&&version===importedBackgroundVersion&&sourceDoc===app.pdfDoc)clearPending(pageDiv);}));
             continue;
           }
           pageDiv.dataset.pdfPreviewPending=String(version);
-          const render={canvas,key};
+          const render={canvas,key,complete:false};
           render.promise=(async()=>{
             const page=await(background.pages.has(number)?background.doc:sourceDoc).getPage(background.pages.has(number)?background.pageIndex||number:number);
             const copy=document.createElement('canvas');copy.width=canvas.width;copy.height=canvas.height;
@@ -206,14 +258,21 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
             context.clearRect(0,0,canvas.width,canvas.height);context.drawImage(copy,0,0);context.restore();
             delete pageDiv.dataset.pdfPreviewFailed;
             if(background.pages.has(number))pageDiv.dataset.pdfPreview='1';else delete pageDiv.dataset.pdfPreview;
-            importedBackgroundTouchedPages.add(number);clearPending(pageDiv);
-          })().catch(error=>{if(importedBackgroundRenders.get(number)===render)importedBackgroundRenders.delete(number);throw error;});
+            importedBackgroundTouchedPages.add(number);render.complete=true;clearPending(pageDiv);
+          })().catch(error=>{render.failed=true;if(importedBackgroundRenders.get(number)===render)importedBackgroundRenders.delete(number);throw error;}).finally(()=>{
+            // 取消/过期的任务不是成功缓存；尺寸恢复后也必须重新绘制。
+            if(!render.complete){
+              if(importedBackgroundRenders.get(number)===render)importedBackgroundRenders.delete(number);
+              if(!render.failed&&version===importedBackgroundVersion&&sourceDoc===app.pdfDoc)requestDirtyPreviewRefresh();
+            }
+          });
           importedBackgroundRenders.set(number,render);tasks.push(render.promise);
         }
         await Promise.all(tasks);
         if(offset+2<pageDivs.length)await yieldPdfUi();
       }
       }catch(error){
+        failed=true;
         if(version===importedBackgroundVersion&&sourceDoc===app.pdfDoc){
           app.forEachPageDiv(pageNum,pageDiv=>{
             if(pageDiv.dataset.pdfPreviewPending!==String(version))return;
@@ -228,6 +287,7 @@ const refreshImportedPageBackgrounds = async (pageNum,options={}) => {
         if(background?.entry)background.entry.users--;
         // 正在生成或绘制的单页不能淘汰；空闲后保留最多三页，限制Worker占用。
         for(const [number,entry]of pageBackgrounds)if(pageBackgrounds.size>3&&entry.users===0)discardPageBackground(number);
+        if(!failed&&pageNum&&sourceDoc===app.pdfDoc&&dirtyImportedPreviewPages.has(pageNum))requestDirtyPreviewRefresh();
       }
     };
 
@@ -672,6 +732,8 @@ get beginImportedPreviewUpdate(){return beginImportedPreviewUpdate;},
 get invalidateImportedBackground(){return invalidateImportedBackground;},
 get buildImportedBackground(){return buildImportedBackground;},
 get refreshImportedPageBackgrounds(){return refreshImportedPageBackgrounds;},
+get refreshDirtyVisiblePages(){return refreshDirtyVisiblePages;},
+get requestDirtyPreviewRefresh(){return requestDirtyPreviewRefresh;},
 get loadEditablePdf(){return loadEditablePdf;},
 get getOriginalSourceBoxes(){return getOriginalSourceBoxes;},
 get getPageTextContent(){return getPageTextContent;},

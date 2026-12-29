@@ -30,7 +30,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const form = dialog.querySelector('form'), error = dialog.querySelector('.region-error');
     const menu=document.createElement('div');
     menu.className='pdf-region-context-menu';menu.hidden=true;menu.setAttribute('role','menu');menu.setAttribute('aria-label','文字区域操作');
-    menu.innerHTML='<button type="button" role="menuitem" data-apply-group>将所选区域应用到相同组合</button><button type="button" role="menuitem" data-smart-process hidden>智能处理</button>';
+    menu.innerHTML='<button type="button" role="menuitem" data-apply-group>将所选区域应用到相同组合</button><button type="button" role="menuitem" data-center-region title="仅将边框水平居中，框内文字左对齐">居中</button><button type="button" role="menuitem" data-smart-process hidden>智能处理</button>';
     const batchLoading=document.createElement('div');
     batchLoading.className='history-loading';batchLoading.hidden=true;batchLoading.dataset.regionBatchLoading='1';batchLoading.setAttribute('role','status');batchLoading.setAttribute('aria-live','polite');
     batchLoading.innerHTML='<div class="history-loading-card"><div class="loading-spinner" aria-hidden="true"></div><span>正在查找相同内容…</span></div>';
@@ -87,7 +87,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
         if(canEdit()&&element.dataset.textOverflow!=='1'){
           element.setAttribute('tabindex','0');element.setAttribute('role','button');
-          element.setAttribute('title','单击选中，拖动框选或Ctrl＋单击多选，右键应用到相同组合；空格选中本页首框，Tab下一个，Shift＋Tab上一个；双击或Enter调整字号和行间距');
+          element.setAttribute('title','单击选中，拖动框选或Ctrl＋单击多选，右键可居中或应用到相同组合；空格选中本页首框，Tab下一个，Shift＋Tab上一个；双击或Enter调整字号和行间距');
           element.setAttribute('aria-label','文字区域，空格选中本页首框，Tab下一个，Shift加Tab上一个；方向键移动，Ctrl加方向键调整宽高，Enter调整字号和行间距');
         }
       }else if(element.dataset.regionEditable){
@@ -283,9 +283,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       error.textContent='';opener=document.activeElement;
       if(!dialog.open)dialog.showModal();fields.fontSize.focus();
     };
-    const refresh = async current => {
+    const refresh = async (current,{alreadyInvalidated=false}={}) => {
       if(current.doc!==app.pdfDoc)return;
-      app.invalidateImportedBackground(current.pageNum);
+      if(!alreadyInvalidated)app.invalidateImportedBackground(current.pageNum);
       await app.yieldPdfUi();
       if(current.doc!==app.pdfDoc)return;
       await app.prepareImportedReplacementLayouts(current.pageNum);
@@ -437,10 +437,16 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const valid=()=>{if(doc!==app.pdfDoc||sequence!==generation)throw new Error('PDF 已切换，批量修改已停止。');};
       const progress=text=>{batchMessage.textContent=text;};
       try{
-        batchPending=true;batchLoading.hidden=false;hideMenu();
+        batchPending=true;batchLoading.hidden=false;progress('正在等待所选区域更新完成…');hideMenu();
         // 先完成防抖中的移动/拉伸，再读取当前状态；撤销后的状态也走同一路径。
-        await app.regionResize?.whenKeyboardSettled?.();
+        await app.regionResize?.whenKeyboardSettled?.(true);
         await whenGeometrySettled(true);valid();
+        // 等文字层及 PDF 预览完全稳定，再读取源框；第一次不能拿刷新前的 DOM 快照。
+        await app.pageTextLayerRefreshTasks?.get(pageNum);valid();
+        let sourcePage=app.viewerDiv.querySelector(`.page[data-page-number="${pageNum}"]`);
+        if(sourcePage?.hasAttribute('data-pdf-preview-pending'))await app.refreshImportedPageBackgrounds(pageNum);
+        valid();sourcePage=app.viewerDiv.querySelector(`.page[data-page-number="${pageNum}"]`);
+        if(sourcePage?.hasAttribute('data-pdf-preview-pending'))throw new Error('所选区域预览尚未就绪，请稍后重试。');
         if(!canEdit())throw new Error('请在可编辑模式下使用批量应用。');
         const ids=group?requested.ids:[id];
         if(group&&ids.length<2)throw new Error('请先拖动框选或按住 Ctrl 单击，选中同页的多个区域。');
@@ -464,7 +470,11 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           app.setStatus('所选区域及其相邻组合未实际替换文字，不参与批量应用。');return;
         }
         for(const sourceId of ids){
-          const element=sourceId===id&&requested.element?.isConnected?requested.element:findRegion(sourceId);
+          const element=findRegion(sourceId,element=>{
+            if(!editable(element))return false;
+            const css=getComputedStyle(element),rect=element.getBoundingClientRect();
+            return css.display!=='none'&&css.visibility!=='hidden'&&css.opacity!=='0'&&rect.width>0&&rect.height>0;
+          });
           const current=element?await resolve(element):await resolveRow({id:sourceId,page:pageNum},{doc},records);valid();
           if(!current||current.pageNum!==pageNum)throw new Error('请在同一页内选择要作为组合的区域。');
           validate(current.style);sources.set(sourceId,current);
@@ -537,6 +547,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         // 先收集并校验全部目标，再一次性提交；历史中只产生一步。
         finishHistory=app.sessionApi?.begin(selectedPage===null?'全部应用':`应用第 ${selectedPage} 页`,{recordUnchanged:true});
         for(const {id,value,pageNum}of updates){set(id,value);changedPages.add(pageNum);}
+        // 整批先失效，再绘制；后面的页不能让前面可见页的绘制版本过期。
+        for(const pageNum of changedPages)app.invalidateImportedBackground(pageNum);
         const viewport=app.viewerContainer.getBoundingClientRect();
         const visibleView=view=>{
           if(!view?.canvas?.width||!view.textLayer?.renderingDone)return false;
@@ -548,10 +560,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         for(const pageNum of changedPages){
           progress(`正在更新相同内容：${++painted} / ${changedPages.size} 页…`);
           const view=app.pdfViewer.getPageView(pageNum-1);
-          if(visibleView(view))await refresh({doc,pageNum});
-          else app.invalidateImportedBackground(pageNum);
+          if(visibleView(view))await refresh({doc,pageNum},{alreadyInvalidated:true});
           valid();await app.yieldPdfUi();valid();
         }
+        await app.refreshDirtyVisiblePages?.();valid();
         committed=true;
         const summary=selectedPage!==null?`已应用第 ${selectedPage} 页的 ${updates.length} 个目标区域，可通过上一步撤销。`:`已应用到 ${updates.length} 个内容相同的已替换区域，涉及 ${changedPages.size} 页，可通过上一步整体撤销。`;
         app.setStatus(summary);
@@ -731,6 +743,83 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(doc===app.pdfDoc)app.setStatus(`已整体移动 ${updates.length} 个区域。`);
     };
     const transform=(current,frame,moving=false)=>transformMany(current,[{frame,moving}]);
+    // 所有范围先转成屏幕坐标，兼容缩放、侧栏、滚动与旋转页面。
+    const horizontalCenterRange=({edges=[],x,y,origin,scale,paper,screen})=>{
+      const vertical=edges.filter(e=>e.right-e.left<.5&&e.bottom-e.top>2&&e.top<y&&e.bottom>y);
+      const a=vertical.filter(e=>e.right<x-.01).sort((a,b)=>b.right-a.right)[0];
+      const b=vertical.filter(e=>e.left>x+.01).sort((a,b)=>a.left-b.left)[0];
+      const bounded=a&&b&&b.left-a.right>2;
+      const left=Math.max(paper.left,bounded?origin+a.right*scale:screen.left)+1;
+      const right=Math.min(paper.right,bounded?origin+b.left*scale:screen.right)-1;
+      if(!(right>left))throw new Error('没有可用于居中的可见区域。');
+      return {left,right,bounded:!!bounded};
+    };
+    const centeredFrame=({frame,rect,range,transform,native=false})=>{
+      if(rect.width>range.right-range.left+.1)throw new Error('所选区域宽于居中范围，请先调整区域宽度。');
+      const [a,b,c,d]=transform,det=a*d-b*c;
+      if(!Number.isFinite(det)||Math.abs(det)<1e-8)throw new Error('页面坐标尚未就绪，请稍后重试。');
+      const shift=(range.left+range.right-rect.left-rect.right)/2;
+      const dx=d*shift/det,dy=b*shift/det;
+      return {...frame,x:frame.x+dx,top:frame.top+dy,offsetX:(frame.offsetX||0)+dx,offsetY:(frame.offsetY||0)+dy,
+        alignment:'left'};
+    };
+    const centerSelection=async request=>{
+      if(!request||!canEdit()||busy||batchPending||dialog.open||app.regionResize?.dragging||request.doc!==app.pdfDoc)return;
+      const sequence=++generation,doc=app.pdfDoc;
+      const valid=()=>doc===app.pdfDoc&&sequence===generation&&canEdit();
+      const snapshots=[];let finishHistory,committed=false,mutated=false,first;
+      batchPending=true;
+      try{
+        await app.regionResize?.whenKeyboardSettled?.(true);await whenGeometrySettled(true);
+        if(!valid())return;
+        busy=true;app.regionResize?.reset();
+        const updates=[];
+        for(const id of new Set(request.ids)){
+          let element=findRegion(id,editable);
+          const pendingPage=element?.closest('.page'),pageNum=Number(pendingPage?.dataset.pageNumber);
+          await app.pageTextLayerRefreshTasks?.get(pageNum);
+          if(pendingPage?.hasAttribute('data-pdf-preview-pending'))await app.refreshImportedPageBackgrounds(pageNum);
+          if(!valid())return;
+          element=findRegion(id,editable);
+          if(element?.closest('.page')?.hasAttribute('data-pdf-preview-pending'))throw new Error('页面预览尚未就绪，请稍后再居中。');
+          const current=element&&await resolve(element);
+          if(!valid())return;
+          if(!current)throw new Error('未找到所选文字区域，请重新选择。');
+          first??=current;
+          const view=app.pdfViewer.getPageView(current.pageNum-1),viewport=view?.viewport;
+          if(!viewport?.transform)throw new Error('页面尚未就绪，请稍后重试。');
+          await app.getReplacementRules(current.pageNum);if(!valid())return;
+          const geometry=app.replacementCellCache?.get(current.pageNum);
+          const scale=geometry?.height?viewport.height/geometry.height:current.scale;
+          const paper=view.div.getBoundingClientRect(),layer=(element.closest('.textLayer')||view.div).getBoundingClientRect(),rect=element.getBoundingClientRect();
+          const container=app.viewerContainer,screen=container.getBoundingClientRect();
+          const screenLeft=screen.left+(container.clientLeft||0),screenRight=container.clientWidth?screenLeft+container.clientWidth:screen.right;
+          const range=horizontalCenterRange({edges:geometry?.strokedEdges?.length?geometry.strokedEdges:geometry?.edges,
+            x:((rect.left+rect.right)/2-layer.left)/scale,y:((rect.top+rect.bottom)/2-layer.top)/scale,
+            origin:layer.left,scale,paper,screen:{left:screenLeft,right:screenRight}});
+          const frame=centeredFrame({frame:current.boundarySourceFrame||current.frame,rect,range,transform:viewport.transform,native:current.nativeMove});
+          const value={...current.style,moveOnly:!!current.nativeMove,nativeMove:!!current.nativeMove,tightMove:false,frame};validate(value);
+          const previous=overrides.get(id);
+          if(previous&&Math.abs(frame.x-current.frame.x)<.001&&Math.abs(frame.top-current.frame.top)<.001&&frame.alignment===(current.frame.alignment||'left'))continue;
+          snapshots.push({id,value:previous,edited:edited.has(id)});updates.push({current,value});
+        }
+        if(!updates.length){app.setStatus('所选边框已居中且文字左对齐，无需调整。');return;}
+        finishHistory=app.sessionApi?.begin('居中所选内容');
+        for(const {current,value}of updates)set(current.id,value);mutated=true;
+        const pages=new Set();
+        for(const {current}of updates)if(!pages.has(current.pageNum)){pages.add(current.pageNum);await refresh(current);if(!valid())return;}
+        committed=true;app.setStatus(`已将 ${updates.length} 个边框水平居中，框内文字左对齐，可通过上一步撤销。`);
+      }catch(error){
+        if(valid()){
+          if(mutated){
+            for(const row of snapshots){if(row.value)overrides.set(row.id,row.value);else overrides.delete(row.id);if(row.edited)edited.add(row.id);else edited.delete(row.id);}
+            try{if(first)await refresh(first);}catch(restoreError){console.warn('居中失败后恢复区域失败',restoreError);}
+          }
+          app.setStatus(error.message||'居中失败，请重试。');
+        }
+      }finally{finishHistory?.(committed);if(sequence===generation){busy=false;batchPending=false;findRegion(request.id,editable)?.focus({preventScroll:true});}}
+    };
+    menu.querySelector('[data-center-region]').addEventListener('click',()=>{const request=contextTarget;hideMenu();void centerSelection(request);});
     // 框选只改变选择集合，不改排版、不新增撤销步骤；所有命中坐标均为同页 CSS 像素。
     const marqueeBox=document.createElement('div');
     marqueeBox.className='pdf-region-marquee';marqueeBox.hidden=true;marqueeBox.setAttribute('aria-hidden','true');document.body.append(marqueeBox);

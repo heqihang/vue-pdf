@@ -241,6 +241,7 @@ const recreateViewer = () => {
       eventBus.on('pagerendered', evt => {
         app.assignContentDataIds(evt.pageNumber);
         app.importedBackgroundRenders.delete(evt.pageNumber);
+        app.requestDirtyPreviewRefresh?.();
         if (app.importedTexts.size || app.regionEditor.size) app.refreshImportedPageBackgrounds(evt.pageNumber).catch(err => console.warn('替换底图更新失败:', err));
       });
       eventBus.on('annotationlayerrendered', evt => {
@@ -255,9 +256,11 @@ const recreateViewer = () => {
       });
       // 监听页面切换，更新页码显示（输入框聚焦时不覆盖用户正在输入的内容）
       eventBus.on('updateviewarea', evt => {
+        app.requestDirtyPreviewRefresh?.();
         if (evt.source === pdfViewer) outline.setViewLocation(evt.location);
       });
       eventBus.on('pagechanging', evt => {
+        app.requestDirtyPreviewRefresh?.();
         outline.setPage(evt.pageNumber);
         if (evt.pageNumber && document.activeElement !== pageInput) {
           pageInput.value = evt.pageNumber;
@@ -282,6 +285,7 @@ const recreateViewer = () => {
           if (app.importedTexts.size > 0 || app.regionEditor.size) app.applyImportedTexts(pageNum);
         })();
         pageTextLayerRefreshTasks.set(pageNum, refreshTask);
+        refreshTask.then(()=>app.requestDirtyPreviewRefresh?.(),()=>{});
         refreshTask.catch(err => {
           console.warn(`第 ${pageNum} 页文本层更新失败:`, err);
         });
@@ -674,6 +678,8 @@ get importedBackgroundTouchedPages(){return contentApi?.importedBackgroundTouche
 get invalidateImportedBackground(){return contentApi?.invalidateImportedBackground;},
 get buildImportedBackground(){return contentApi?.buildImportedBackground;},
 get refreshImportedPageBackgrounds(){return contentApi?.refreshImportedPageBackgrounds;},
+get refreshDirtyVisiblePages(){return contentApi?.refreshDirtyVisiblePages;},
+get requestDirtyPreviewRefresh(){return contentApi?.requestDirtyPreviewRefresh;},
 get getStableImportedFontFamily(){return fontApi?.getStableImportedFontFamily;},
 get ORIGINAL_SIMSUN_LATIN(){return fontApi?.ORIGINAL_SIMSUN_LATIN;},
 get readTrueTypeFont(){return fontApi?.readTrueTypeFont;},
