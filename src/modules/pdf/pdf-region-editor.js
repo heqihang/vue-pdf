@@ -1010,7 +1010,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return width>0&&height>0?{width,height}:{width:0,height:0};
     };
     const makeSmartFitProbe=({base,text,frame,style,font})=>{
-      const displayText=base.choiceGlyph?text.replace(/^\s*[○◯◦]\s*/u,'')
+      const displayText=base.choiceGlyph?text.replace(/^\s*[○◯◦●•]\s*/u,'')
           :Number.isFinite(base.markerLeftPt)?text.replace(/^\s*[*＊∗][ \t]*/u,''):text;
       const inset=Number.isFinite(base.markerLeftPt)?Math.max(0,base.markerLeftPt-frame.x):0;
       return (size,leading,width,height,singleLine)=>{

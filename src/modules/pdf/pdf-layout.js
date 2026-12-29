@@ -130,6 +130,14 @@ const getNativeAscent=(style,size)=>{
       return nativeAscents.get(family)*size;
     };
 
+// 保留原始选项字形，包含特殊字体中的小实心圆点。状态变化时不能复用旧符号。
+const preservedChoiceGlyph=(text,appearance,sourceText)=>{
+      const glyph=appearance?.choiceGlyph;
+      const symbol=/^\s*([○◯◦●•])/u.exec(String(text??''))?.[1];
+      const original=glyph?.symbol||/^\s*([○◯◦●•])/u.exec(String(sourceText??''))?.[1];
+      return glyph&&symbol&&symbol===original?glyph:null;
+    };
+
 // Required markers are native artwork, not translated body text.
 const isRequiredMarkerSource = (item,appearance) => {
       const rgb=appearance?.rgb;
@@ -198,9 +206,9 @@ const createFixedPlainLayout = async (pageNum,id,text,sources,annotation) => {
         const previous=content.items.filter(other=>other.str?.trim()&&other!==item&&Math.abs(other.transform[5]-item.transform[5])<size*.15&&other.transform[4]+other.width<=item.transform[4]+.1).sort((a,b)=>b.transform[4]-a.transform[4])[0],prefix=previous?.str.trim();
         if(/^[\d.]+$/.test(prefix||'')&&text.startsWith(prefix)&&/^\s/.test(text.slice(prefix.length))&&item.transform[4]-previous.transform[4]-previous.width<=size*1.5)displayText=text.slice(prefix.length).trimStart();
       }
-      const circle=lockFrame&&!annotation&&sources.length===1&&/^\s*[○◯◦]/u.test(displayText)?appearance?.choiceGlyph:null;
+      const circle=lockFrame&&!annotation&&sources.length===1?preservedChoiceGlyph(displayText,appearance,item.str):null;
       const marker=lockFrame&&!annotation?getRequiredMarker(content.items.filter(i=>i.str?.trim()),sources,await app.getPageSourceAppearances(pageNum),size):null;
-      if(circle)displayText=displayText.replace(/^\s*[○◯◦]\s*/u,'');
+      if(circle)displayText=displayText.replace(/^\s*[○◯◦●•]\s*/u,'');
       if(marker)displayText=displayText.replace(/^\s*[*＊∗][ \t]*/u,'');
       const markerLeftPt=prefixTextStart(marker,circle);
       const paintInsetLeft=getPaintInset(region,markerLeftPt);
@@ -609,8 +617,8 @@ const prepareFixedMergedLayout = async (record, text) => {
       const appearances=await app.getPageSourceAppearances(record.pageNum);
       const marker=getRequiredMarker(items,sources,appearances,record.fontSizePt);
       const first=sources.find(item=>item.str?.trim());
-      const circle=/^\s*[○◯◦]/u.test(text)?appearances.get(items.indexOf(first)+1)?.choiceGlyph:null;
-      const displayText=marker?text.replace(/^\s*[*＊∗][ \t]*/u,''):circle?text.replace(/^\s*[○◯◦]\s*/u,''):text;
+      const circle=preservedChoiceGlyph(text,appearances.get(items.indexOf(first)+1),first?.str);
+      const displayText=marker?text.replace(/^\s*[*＊∗][ \t]*/u,''):circle?text.replace(/^\s*[○◯◦●•]\s*/u,''):text;
       const markerLeftPt=prefixTextStart(marker,circle);
       const paintInsetLeft=getPaintInset({x:record.leftPt,width:record.widthPt},markerLeftPt);
       const autoFixed=app.regionEditor.has(record.dataId)?null:await fitImportedRight(record.pageNum,sources,

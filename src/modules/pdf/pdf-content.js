@@ -46,9 +46,9 @@ const getPageSourceAppearances = async pageNum => {
               const index = items.findIndex(item => item.fontName === state.font && Math.abs(item.transform[5] - y) < Math.abs(item.transform[3]) * .2 && x >= item.transform[4] - .2 && x < item.transform[4] + item.width - .1);
               if (index >= 0 && !result.has(index + 1)) result.set(index + 1, { rgb: state.rgb.slice(), color: `rgb(${state.rgb.join(', ')})`, fontWeight: state.renderMode === 2 && state.strokeWidth > 0 ? 'bold' : undefined, strokeWidth: state.renderMode === 2 ? state.strokeWidth : undefined });
               const step=((glyph.width || 0) * state.size / 1000 + state.spacing + (glyph.isSpace ? state.wordSpacing : 0)) * state.scale;
-              if(index>=0 && /^[○◯◦]$/u.test(glyph.unicode) && /^\s*[○◯◦]/u.test(items[index].str) &&
+              if(index>=0 && /^[○◯◦●•]$/u.test(glyph.unicode) && /^\s*[○◯◦●•]/u.test(items[index].str) &&
                 Math.abs(matrix[1])+Math.abs(matrix[2])<.01 && step*matrix[0]>0){
-                result.get(index+1).choiceGlyph ??= {right:x+step*matrix[0], index:index+1};
+                result.get(index+1).choiceGlyph ??= {symbol:glyph.unicode, right:x+step*matrix[0], index:index+1};
               }
               advance += step;
             }
