@@ -23,6 +23,7 @@ const emit = defineEmits(['shortcuts'])
         <button class="toolbar-action-btn unmerge-btn" id="unmergeBtn" disabled title="取消合并模式">❌ 取消合并</button>
         <button class="toolbar-action-btn merge-btn" id="mergeBtn" title="合并模式">🔗 合并</button>
         <button class="toolbar-action-btn smart-merge-btn" id="smartMergeBtn" title="智能合并">🤖 智能合并</button>
+        <button class="toolbar-action-btn" id="smartProcessBtn" type="button" disabled title="导入 JSON 后，按页码范围智能处理红框">智能处理</button>
         <button class="toolbar-action-btn" id="spanBoundariesBtn" type="button" aria-pressed="true"
                 title="只读预览，隐藏全部边框">预览
         </button>

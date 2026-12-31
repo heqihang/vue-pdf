@@ -30,13 +30,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const form = dialog.querySelector('form'), error = dialog.querySelector('.region-error');
     const menu=document.createElement('div');
     menu.className='pdf-region-context-menu';menu.hidden=true;menu.setAttribute('role','menu');menu.setAttribute('aria-label','文字区域操作');
-    menu.innerHTML='<button type="button" role="menuitem" data-apply-group>将所选区域应用到相同组合</button><button type="button" role="menuitem" data-center-region title="仅将边框水平居中，框内文字左对齐">居中</button><button type="button" role="menuitem" data-smart-process hidden>智能处理</button>';
+    menu.innerHTML='<button type="button" role="menuitem" data-apply-group>将所选区域应用到相同组合</button><button type="button" role="menuitem" data-smart-process hidden>智能处理</button><button type="button" role="menuitem" data-center-region title="将所选区域水平居中，保持框内文字排版">居中</button>';
     const batchLoading=document.createElement('div');
     batchLoading.className='history-loading';batchLoading.hidden=true;batchLoading.dataset.regionBatchLoading='1';batchLoading.setAttribute('role','status');batchLoading.setAttribute('aria-live','polite');
     batchLoading.innerHTML='<div class="history-loading-card"><div class="loading-spinner" aria-hidden="true"></div><span>正在查找相同内容…</span></div>';
     const batchMessage=batchLoading.querySelector('span');
     document.body.append(menu,batchLoading);
     const batchPreview=PDFBatchPreview.create(app);
+    let batchCompletion=null;
     const smartProcess=menu.querySelector('[data-smart-process]');
     let contextTarget=null,batchPending=false;
     const hideMenu=()=>{menu.hidden=true;contextTarget=null;};
@@ -70,10 +71,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const active=editable(element);
       if(active&&selectedIds.has(regionId(element)))element.dataset.regionSelected='1';else delete element.dataset.regionSelected;
       if(active){
-        const lineCount=Number(element.dataset.mergeSelection)||app.overflowApi.getLayout(element)?.lines.length||element.textContent.split(/\r?\n/).length;
+        const lineCount=app.overflowApi.getLayout(element)?.lines.length||Number(element.dataset.mergeSelection)||element.textContent.split(/\r?\n/).length;
         const count=String(Math.max(1,lineCount));
         if(element.dataset.regionLines!==count)element.dataset.regionLines=count;
-        if(overrides.has(regionId(element))&&!overrides.get(regionId(element)).tightMove&&!overrides.get(regionId(element)).nativeMove)element.dataset.regionCustom='1';else delete element.dataset.regionCustom;
+        if((count!=='1'||overrides.get(regionId(element))?.manualSize)&&overrides.has(regionId(element))&&!overrides.get(regionId(element)).tightMove&&!overrides.get(regionId(element)).nativeMove)element.dataset.regionCustom='1';else delete element.dataset.regionCustom;
       }else{delete element.dataset.regionLines;delete element.dataset.regionCustom;}
       if(active){
         if(!attributes.has(element))attributes.set(element,Object.fromEntries(['tabindex','role','title','aria-label','aria-disabled'].map(name=>[name,element.getAttribute?.(name)??null])));
@@ -87,8 +88,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
         if(canEdit()&&element.dataset.textOverflow!=='1'){
           element.setAttribute('tabindex','0');element.setAttribute('role','button');
-          element.setAttribute('title','单击选中，拖动框选或Ctrl＋单击多选，右键可居中或应用到相同组合；空格选中本页首框，Tab下一个，Shift＋Tab上一个；双击或Enter调整字号和行间距');
-          element.setAttribute('aria-label','文字区域，空格选中本页首框，Tab下一个，Shift加Tab上一个；方向键移动，Ctrl加方向键调整宽高，Enter调整字号和行间距');
+          element.setAttribute('title','单击选中，拖动框选或Ctrl＋单击多选，右键可居中或应用到相同组合；空格选中本页首框，Shift＋空格定位全文首个红框，Tab下一个，Shift＋Tab上一个；双击或Enter调整字号和行间距');
+          element.setAttribute('aria-label','文字区域，空格选中本页首框，Shift＋空格定位全文首个红框，Tab下一个，Shift加Tab上一个；方向键移动，Ctrl加方向键调整宽高，Enter调整字号和行间距');
         }
       }else if(element.dataset.regionEditable){
         delete element.dataset.regionEditable;
@@ -159,17 +160,23 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const style = overrides.get(id);
       if (!style) return base;
       const frame = {...(style.frame || base)};
-      const paintInsetLeft=Number.isFinite(base.markerLeftPt)?Math.max(0,Math.min(frame.width,base.markerLeftPt-frame.x)):0;
+      const prefixText=style.choicePrefixText&&/^\s*[○◯◦●•]/u.test(text)?style.choicePrefixText:undefined;
+      const paintText=prefixText?text.replace(/^\s*[○◯◦●•]\s*/u,''):text;
+      const paintInsetLeft=prefixText?style.choicePrefixWidth:Number.isFinite(base.markerLeftPt)?Math.max(0,Math.min(frame.width,base.markerLeftPt-frame.x)):0;
+      const frozen=style.moveLayout;
+      if(style.moveOnly&&frozen&&frozen.text===text&&frozen.width===frame.width&&frozen.height===frame.height){
+        return {...base,...frozen,...frame,manualSize:!!style.manualSize,alignment:frame.alignment||'left',text:base.text??text};
+      }
       const alignment=frame.alignment||base.alignment||'left';
-      if(style.moveOnly&&paintInsetLeft===(base.paintInsetLeft||0)&&frame.width===base.width&&frame.height===base.height&&!!frame.singleLine===!!base.singleLine
+      if(style.moveOnly&&!style.verticalCenter&&paintInsetLeft===(base.paintInsetLeft||0)&&frame.width===base.width&&frame.height===base.height&&!!frame.singleLine===!!base.singleLine
         &&style.fontSize===base.fontSize&&style.lineHeight===base.lineHeight
         &&(style.positionBaseline??base.baselineOffset)===base.baselineOffset
         &&(style.letterSpacing||0)===(base.letterSpacing||0)&&(style.wordSpacing||0)===(base.wordSpacing||0)){
         return {...base,...frame,alignment};
       }
-      const result = app.layoutFixedPdfText(text, measure(font, style), style.fontSize, style.lineHeight,
-        frame.width-paintInsetLeft, frame.height, { singleLine: !!frame.singleLine, baselineOffset:style.positionBaseline });
-      return { ...base, ...frame, ...result, width:frame.width, paintInsetLeft, alignment, text:base.text??text, letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing };
+      const result = app.layoutFixedPdfText(paintText, measure(font, style), style.fontSize, style.lineHeight,
+        frame.width-paintInsetLeft, frame.height, { singleLine: !!frame.singleLine, baselineOffset:style.verticalCenter?undefined:style.positionBaseline, verticalCenter:!!style.verticalCenter, fitInkBaseline:true });
+      return { ...base, ...frame, ...result, manualSize:!!style.manualSize,width:frame.width, paintInsetLeft, prefixText,alignment, text:base.text??text, letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing };
     };
     const limits = { fontSize:[1,200], letterSpacing:[-5,30], wordSpacing:[-5,40], lineHeight:[1,300] };
     const validate = value => {
@@ -177,6 +184,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     const set = (id, value) => {
       if (!/^p\d+-/.test(id)) throw new Error('未找到区域编号。');
+      if(value.smartFit){value={...value};delete value.boundaryInkWidth;delete value.boundaryInkOffset;delete value.boundaryInkHeight;delete value.boundaryInkTop;}
       validate(value);
       edited.add(id);
       overrides.set(id, { ...value, frame: value.frame ? {...Object.fromEntries(['x','top','offsetX','offsetY','width','height','singleLine','alignment','rotated','fixedBounds'].filter(key=>value.frame[key]!==undefined).map(key=>[key,value.frame[key]]))} : undefined });
@@ -184,7 +192,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     const locate = event => {
       if(!canEdit()||app.mergeMode||app.unmergeMode||app.smartMerge.running||app.jsonFileInput.dataset.importing)return null;
       const hit=rect=>PDFRegionHit.contains(rect,event.clientX,event.clientY);
-      const frame=element=>PDFRegionHit.rect(element,getComputedStyle(element));
+      const frame=element=>PDFRegionHit.rect(element,getComputedStyle(element),true);
       const direct=event.target.closest?.(selector);
       if(direct&&app.viewerDiv.contains(direct)&&editable(direct)&&hit(frame(direct)))return direct;
       const page=event.target.closest?.('.page');
@@ -234,19 +242,19 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
         if(!Number.isFinite(baselineOffset)||baselineOffset<0)baselineOffset=app.getPreviewBaselineOffset(css.fontFamily,base.fontSize*scale,base.lineHeight*scale,element.textContent,'400')/scale;
       }
-      const saved=overrides.get(id),style={fontSize:saved?.fontSize??base.fontSize,lineHeight:saved?.lineHeight??base.lineHeight,letterSpacing:saved?.letterSpacing??base.letterSpacing??0,wordSpacing:saved?.wordSpacing??base.wordSpacing??0,positionBaseline:saved?.positionBaseline??baselineOffset};
+      const saved=overrides.get(id),style={...saved,fontSize:saved?.fontSize??base.fontSize,lineHeight:saved?.lineHeight??base.lineHeight,letterSpacing:saved?.letterSpacing??base.letterSpacing??0,wordSpacing:saved?.wordSpacing??base.wordSpacing??0,verticalCenter:!!saved?.verticalCenter,positionBaseline:saved?.positionBaseline??baselineOffset};
       let frame={...origin,...base,...saved?.frame},boundarySourceFrame=null,boundaryShift=null,boundaryTranslation=null;
       // 仅未锁定布局的完整单行蓝框贴合文字，与 PDFOverflow.mark 保持一致。
       // 导入 JSON 后锁定的框保留完整宽度，不能再按 contentWidth 把手柄移入框内。
-      if((!saved||saved.tightMove)&&!model?.lockFrame&&model?.singleLine&&!model.incomplete&&!model.truncated&&!model.clipped&&model.contentWidth>0&&model.contentWidth<model.width){
+      if(!element.dataset.contentFrame&&!saved?.manualSize&&model?.singleLine&&!model.incomplete&&!model.truncated&&!model.clipped&&model.contentWidth>0&&model.contentWidth<model.width){
         boundarySourceFrame={...frame};
-        const shift=model.alignment==='center'?(model.width-model.contentWidth)/2:model.alignment==='right'?model.width-model.contentWidth:0;
+        const shift=model.alignment==='center'?(model.width-((model.paintInsetLeft||0)+model.contentWidth))/2:model.alignment==='right'?model.width-((model.paintInsetLeft||0)+model.contentWidth):0;
         const matrix=/^matrix\(([^)]+)\)$/.exec(css.transform||''),m=matrix?matrix[1].split(',').map(Number):[1,0,0,1,0,0];
         boundaryShift={x:m[0]*shift*scale,y:m[1]*shift*scale};
         const [a,b,c,d]=view?.viewport?.transform||[scale,0,0,-scale,0,0],det=a*d-b*c;
         const dx=(d*boundaryShift.x-c*boundaryShift.y)/det,dy=-(-b*boundaryShift.x+a*boundaryShift.y)/det;
         boundaryTranslation={dx,dy};
-        frame={...frame,x:frame.x+dx,top:frame.top+dy,width:model.contentWidth,offsetX:(frame.offsetX||0)+dx,offsetY:(frame.offsetY||0)+dy};
+        frame={...frame,x:frame.x+dx,top:frame.top+dy,width:(model.paintInsetLeft||0)+model.contentWidth,offsetX:(frame.offsetX||0)+dx,offsetY:(frame.offsetY||0)+dy};
       }
       return {id,pageNum,doc,frame,nativeMove:!!saved?.nativeMove||!saved&&!model&&!record&&/^p\d+-\d+$/.test(id),boundarySourceFrame,boundaryShift,boundaryTranslation,boundaryMatrix,element,style,base,record,scale,
         text:app.importedTexts.get(id)??record?.mergedText??base.text??element.dataset.jsonLogicalText??element.dataset.jsonOriginalText??element.textContent,
@@ -308,7 +316,16 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           const values=readValues(initial);
           updates=Object.keys(values).length?rows.map(row=>{
             const style={...row.style,...Object.fromEntries(Object.entries(values).map(([name,value])=>[name,value/row.scale]))};
-            const value=updatedStyle(row,style);
+            const boundary=app.boundaryFrames?.formatWidth?.(row.element,row.scale)||{};
+            const value={...updatedStyle(row,style),...boundary,moveOnly:false,moveLayout:undefined,nativeMove:false,tightMove:false,smartFit:false,preferredFontSize:style.fontSize};
+            const matrix=/^matrix\(([^)]+)\)$/.exec(getComputedStyle(row.element).transform||'');
+            const axes=matrix?matrix[1].split(',').map(Number):[1,0,0,1];
+            if(axes[0]>0&&axes[3]>0&&Math.abs(axes[1])+Math.abs(axes[2])<.00001&&Number.isFinite(boundary.boundaryInkWidth)&&Number.isFinite(boundary.boundaryInkHeight)){
+              const dx=boundary.boundaryInkOffset||0,dy=boundary.boundaryInkTop||0;
+              value.frame={...row.frame,x:row.frame.x+dx,top:row.frame.top+dy,width:boundary.boundaryInkWidth,height:boundary.boundaryInkHeight};
+              value.boundaryInkOffset=0;value.boundaryInkTop=0;
+              if(Number.isFinite(value.positionBaseline))value.positionBaseline-=dy;
+            }
             validate(value);
             return {id:row.id,value};
           }):[];
@@ -358,18 +375,23 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }
       return values;
     };
-    const updatedStyle=(current,values)=>({...current.style,...values,
-      positionBaseline:Number.isFinite(current.style.positionBaseline)?current.style.positionBaseline*values.fontSize/current.style.fontSize:undefined,frame:current.frame});
+    const updatedStyle=(current,values)=>{
+      // Keep the frame fixed; smaller ink gets equal top/bottom space inside it.
+      // Persist this choice so zoom, batch application and export share a baseline.
+      const verticalCenter=!!values.verticalCenter||!!current.style.verticalCenter||values.fontSize<current.style.fontSize-.001;
+      return {...current.style,...values,verticalCenter,
+        positionBaseline:verticalCenter?undefined:Number.isFinite(current.style.positionBaseline)?current.style.positionBaseline*values.fontSize/current.style.fontSize:undefined,frame:current.frame};
+    };
     // 离屏区域从 PDF 排版模型读取，不为查找同文而逐页绘制整份文档。
     const resolveRow=async(row,source,records)=>{
       if(row.id===source.id)return source;
       const saved=overrides.get(row.id),record=records.get(row.id);
       const model=record?record.replacementFixed:(await app.getPlainReplacementLayouts(row.page)).get(row.id);
       if(model&&!model.preserveRequiredMarker&&!model.preserveNativeSource){
-        return {id:row.id,pageNum:row.page,doc:source.doc,scale:app.getPageScale(row.page),
+        return {id:row.id,pageNum:row.page,doc:source.doc,scale:app.getPageScale(row.page),base:model,text:row.text,family:model.family,record,
           frame:{...(record?{x:record.leftPt,top:record.topPt}:{}),...model,...saved?.frame},
-          style:{fontSize:saved?.fontSize??model.fontSize,lineHeight:saved?.lineHeight??model.lineHeight,
-            letterSpacing:saved?.letterSpacing||0,wordSpacing:saved?.wordSpacing||0,positionBaseline:saved?.positionBaseline??model.baselineOffset}};
+          style:{...saved,fontSize:saved?.fontSize??model.fontSize,lineHeight:saved?.lineHeight??model.lineHeight,
+            letterSpacing:saved?.letterSpacing||0,wordSpacing:saved?.wordSpacing||0,verticalCenter:!!saved?.verticalCenter,positionBaseline:saved?.positionBaseline??model.baselineOffset}};
       }
       // 原样保留的标记直接读取 PDF 几何；禁止逐个渲染离屏页面。
       const index=Number(/^p\d+-(\d+)$/.exec(row.id)?.[1]);
@@ -384,8 +406,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
             singleLine:record?(record.originalLines?.length||1)<=1:true,...saved?.frame};
           return {id:row.id,pageNum:row.page,doc:source.doc,scale:app.getPageScale(row.page),frame,
             nativeMove:!!saved?.nativeMove||!saved&&!record,
-            style:{fontSize:saved?.fontSize??size,lineHeight:saved?.lineHeight??record?.lineHeightPt??size,
-              letterSpacing:saved?.letterSpacing||0,wordSpacing:saved?.wordSpacing||0,positionBaseline:saved?.positionBaseline??ascent*size}};
+            style:{...saved,fontSize:saved?.fontSize??size,lineHeight:saved?.lineHeight??record?.lineHeightPt??size,
+              letterSpacing:saved?.letterSpacing||0,wordSpacing:saved?.wordSpacing||0,verticalCenter:!!saved?.verticalCenter,positionBaseline:saved?.positionBaseline??ascent*size}};
         }
       }
       // 兼容尚未建立替换模型的早期恢复文件，仅渲染命中的页。
@@ -408,7 +430,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const anchor=record?{x:record.leftPt,y:record.topPt}:item?{x:item.transform[4],y:page.view[3]-page.view[1]-item.transform[5]}:annotation?{x:annotation.bounds.x,y:page.view[3]-page.view[1]-annotation.bounds.y-annotation.bounds.height}:null;
         if(!anchor||!first)return [];
         const left=Math.min(...sources.map(item=>item.transform[4])),right=Math.max(...sources.map(item=>item.transform[4]+Math.abs(item.width||0)));
-        const cell=page.rotate%360===0?app.getReplacementCell?.(pageNum,left-page.view[0],right-page.view[0],first.transform[5]-page.view[1]):null;
+        const cell=page.rotate%360===0?(app.getReplacementCell?.(pageNum,left-page.view[0],right-page.view[0],first.transform[5]-page.view[1])||app.getReplacementCell?.(pageNum,left-page.view[0],left-page.view[0],first.transform[5]-page.view[1])):null;
         const role={kind:record?'merged':annotation?'annotation':'text',size,angle:Math.atan2(first.transform[1],first.transform[0]),
           width:right-left,lines:record?.originalLines?.length||1,cell:cell?{left:cell.left,right:cell.right,top:cell.top,bottom:cell.bottom}:null};
         const pageWidth=page.view[2]-page.view[0],pageHeight=page.view[3]-page.view[1];
@@ -427,11 +449,13 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(source.nativeMove&&current.nativeMove&&Math.abs(source.style.fontSize*ratio-current.style.fontSize)<.001)return {...current.style,moveOnly:true,nativeMove:true,frame};
       for(const dimension of ['width','height'])frame[dimension]=source.frame[dimension]*ratio;
       frame.singleLine=source.frame.singleLine;
-      return {...updatedStyle(current,{fontSize:source.style.fontSize*ratio,lineHeight:source.style.lineHeight*ratio}),frame};
+      const boundary=Object.fromEntries(['boundaryInkWidth','boundaryInkOffset','boundaryInkHeight','boundaryInkTop'].map(key=>[key,Number.isFinite(source.style[key])?source.style[key]*ratio:undefined]));
+      return {...updatedStyle(current,{fontSize:source.style.fontSize*ratio,lineHeight:source.style.lineHeight*ratio,verticalCenter:!!source.style.verticalCenter}),...boundary,manualSize:!!source.style.manualSize,smartFit:!!source.style.smartFit,alignmentIntent:source.style.alignmentIntent,moveOnly:false,nativeMove:false,tightMove:false,moveLayout:undefined,frame};
     };
     const applyMatching=async(requested,group=false)=>{
       if(!canEdit()||!requested||busy||batchPending||dialog.open||app.regionResize?.dragging||requested.doc!==app.pdfDoc)return;
       const {id,pageNum,doc}=requested,sequence=generation;
+      let releaseBatch;const completed=new Promise(resolve=>{releaseBatch=resolve;});batchCompletion=completed;
       let source,before;const sources=new Map();let combinationCount=0;const reports=[];
       const changedPages=new Set();let finishHistory,committed=false;
       const valid=()=>{if(doc!==app.pdfDoc||sequence!==generation)throw new Error('PDF 已切换，批量修改已停止。');};
@@ -464,9 +488,9 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const originalRows=await groupRows(pageNum,sourceRows,pageRecords(pageNum));valid();
         const context=group?[]:PDFRegionGroup.context(id,originalRows);
         const contextual=!group&&context.some(row=>row.replaced);
-        if(!changedSourceCount&&!contextual){
+        if(!changedSourceCount&&!contextual&&!ids.some(id=>edited.has(id))){
           batchLoading.hidden=true;
-          await batchPreview.confirm({count:0,reports:[{pageNum,ids:[],texts:[],issues:['所选区域及其相邻组合未实际替换文字；调整字体、移动或拉伸不算文字替换，因此不会启动批量应用。']}]});valid();
+          await batchPreview.confirm({sourcePage:pageNum,sourceIds:ids,count:0,reports:[{pageNum,ids:[],texts:[],issues:['所选区域及其相邻组合未实际替换文字；调整字体、移动或拉伸不算文字替换，因此不会启动批量应用。']}]});valid();
           app.setStatus('所选区域及其相邻组合未实际替换文字，不参与批量应用。');return;
         }
         for(const sourceId of ids){
@@ -481,10 +505,11 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
         source=sources.get(id);
         before={overrides:[...overrides],edited:[...edited]};busy=true;app.regionResize?.reset();
-        progress(group?'正在查找整份 PDF 中的相同组合…':'正在查找整份 PDF 中的相同内容…');await app.yieldPdfUi();
-        const key=textKey(sourceRows.find(row=>row.id===source.id)?.text??source.text);
+        progress(group?'正在查找整份 PDF 中的相同组合…':'正在查找同一区域中内容相近的目标…');await app.yieldPdfUi();
+        const sourceText=sourceRows.find(row=>row.id===source.id)?.text??source.text;
+        const key=textKey(sourceText);
         if(!key)throw new Error('空白内容不能进行批量应用。');
-        const templates=group?originalRows.filter(row=>sources.has(row.id)):contextual?context:[];valid();
+        const templates=group?originalRows.filter(row=>sources.has(row.id)):[];valid();
         if(group&&templates.length!==sources.size)throw new Error('部分所选区域缺少独立内容或原始位置，无法匹配组合。');
         const matches=[],matchedIds=new Set();
         const appendMatch=(row,source)=>{if(!matchedIds.has(row.id)){matchedIds.add(row.id);matches.push({row,source});}};
@@ -493,10 +518,10 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           const rows=await app.buildJsonSegmentsForPage(number,{replacementState:true});valid();
           const report={pageNum:number,ids:[],texts:[],issues:[]};reports.push(report);
           const matchStart=matches.length;
-          if(group||contextual){
+          if(group){
             const candidates=await groupRows(number,rows,pageRecords(number));valid();
-            const {groups,reasons}=PDFRegionGroup.analyze(templates,candidates);
-            const labels={missing:'缺少对应区域，或相对位置超出容差',ambiguous:'存在多个位置相近的候选，无法唯一对应',structure:'单元格关系、字号或版式结构不一致'};
+            const {groups,reasons}=PDFRegionGroup.analyze(templates,candidates,4,{strictContent:group});
+            const labels={missing:'内容或原始位置未完全匹配',ambiguous:'存在多个位置相近的候选，无法唯一对应',structure:'单元格关系、字号或版式结构不一致'};
             for(const [code,count]of Object.entries(reasons))report.issues.push(`${labels[code]}：排除 ${count} 个同文候选位置。`);
             if(candidates.length<rows.length)report.issues.push(`${rows.length-candidates.length} 个逻辑区域缺少可用于组合匹配的原始位置。`);
             const byId=new Map(rows.map(row=>[row.id,row]));
@@ -508,28 +533,28 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
             }
           }
           // 上下文匹配不再回退为“整份文档同文全选”。独立区域还需校验原始槽位。
-          if(!group&&changedSourceCount&&!contextual){
+          if(!group){
             const candidates=await groupRows(number,rows,pageRecords(number));valid();
             const template=originalRows.find(row=>row.id===source.id);
-            const sameText=candidates.filter(row=>row.replaced&&textKey(row.text)===key);
-            const eligible=template?sameText.filter(row=>PDFRegionGroup.sameRegion(template,row)):[];
+            const sameText=candidates.filter(row=>PDFRegionGroup.similarText(sourceText,row.text));
+            const eligible=template?PDFRegionGroup.single(template,sameText):[];
             if(eligible.length===1)appendMatch(eligible[0],source);
             else if(eligible.length>1)report.issues.push('同一区域存在多个候选，无法唯一对应；本页未修改。');
-            if(sameText.length>eligible.length)report.issues.push(`排除 ${sameText.length-eligible.length} 个同文但版式区域不同的候选。`);
+            if(sameText.length>eligible.length)report.issues.push(`排除 ${sameText.length-eligible.length} 个内容相近但版式区域不同的候选。`);
           }
           const found=matches.slice(matchStart);report.ids=found.map(match=>match.row.id);report.texts=found.map(match=>match.row.text);
-          if(!report.ids.length&&!report.issues.length)report.issues.push(group||contextual?'未找到相对位置及结构可可靠对应的完整组合；本页未修改。':'未找到内容相同且实际替换过文字的区域；本页未修改。');
+          if(!report.ids.length&&!report.issues.length)report.issues.push(group?'未找到内容和原始位置均一致的完整组合；本页未修改。':'未找到内容及原始位置相近的唯一对应区域；本页未修改。');
           if(!group&&!contextual){const skipped=rows.filter(row=>!row.replaced&&textKey(row.text)===key).length;if(skipped)report.issues.push(`跳过 ${skipped} 个同文但未实际替换文字的区域。`);}
           if(number%8===0){progress(`正在查找：${number} / ${doc.numPages} 页…`);await app.yieldPdfUi();valid();}
         }
         batchLoading.hidden=true;
-        const appliedPages=new Set();
+        const appliedPages=new Set(),ignoredPages=new Set();
         const applyConfirmed=async selectedPage=>{
         before={overrides:[...overrides],edited:[...edited]};
         changedPages.clear();committed=false;
         if(!canEdit())throw new Error('编辑状态已变化，请重新预览。');
         batchLoading.hidden=false;progress('正在应用已确认的匹配结果…');
-        const selectedMatches=matches.filter(({row})=>selectedPage===null?!appliedPages.has(row.page):row.page===selectedPage);
+        const selectedMatches=matches.filter(({row})=>!ignoredPages.has(row.page)&&(selectedPage===null?!appliedPages.has(row.page):row.page===selectedPage));
         if(!selectedMatches.length){batchLoading.hidden=true;return;}
         const updates=[],prepared=new Set();
         for(const {row,source:template}of selectedMatches){
@@ -540,7 +565,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           }
           const current=await resolveRow(row,template,records);valid();
           if(!current)throw new Error(`无法读取文字区域 ${row.id}。`);
-          const value=appliedStyle(template,current);validate(value);
+          const value=await fittedBatchStyle(template,current,row);validate(value);
           updates.push({id:row.id,value,pageNum:row.page});
           if(updates.length%16===0){await app.yieldPdfUi();valid();}
         }
@@ -570,7 +595,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         for(const page of changedPages)appliedPages.add(page);
         finishHistory?.(true);finishHistory=null;changedPages.clear();batchLoading.hidden=true;
         };
-        const accepted=await batchPreview.confirm({reports,count:matches.length,groups:group||contextual?combinationCount:0,sourcePage:pageNum,onApplyPage:applyConfirmed});valid();
+        const accepted=await batchPreview.confirm({reports,count:matches.length,groups:group||contextual?combinationCount:0,sourcePage:pageNum,sourceIds:[...sources.keys()],ignoredPages,onApplyPage:applyConfirmed});valid();
         if(accepted)await applyConfirmed(null);
         else if(!appliedPages.size)app.setStatus(matches.length?'已取消批量应用，页面内容未修改。':'没有可应用的目标，请查看预览中的排除原因。');
 
@@ -590,6 +615,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }finally{
         finishHistory?.(committed);
         if(sequence===generation){busy=false;batchPending=false;batchLoading.hidden=true;}
+        if(batchCompletion===completed)batchCompletion=null;releaseBatch();
       }
     };
     const geometryLoading=document.createElement('div');
@@ -701,19 +727,32 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const {dx,dy}=current.boundaryTranslation;
       return {...source,x:frame.x-dx,top:frame.top-dy,offsetX:(frame.offsetX||0)-dx,offsetY:(frame.offsetY||0)-dy};
     };
+    const moveBoundary=(current,before,after)=>{
+      const [a,b,c,d]=app.pdfViewer.getPageView(current.pageNum-1)?.viewport?.transform||[current.scale,0,0,-current.scale];
+      const dx=after.x-before.x,dy=after.top-before.top;
+      app.boundaryFrames?.move?.(current.element,a*dx-c*dy,b*dx-d*dy);
+    };
     const transformMany=async (current,steps)=>{
       if(!canEdit())throw new Error(!app.mergeApi?.unmergeLocked?'请先导入 JSON 替换内容，再调整区域。':app.jsonFileInput.dataset.importing?'JSON 正在导入，请稍候再编辑。':'预览模式只读，请先点击“显示边界”再编辑。');
       if(busy||dialog.open||current.doc!==app.pdfDoc)throw new Error('页面正在处理，请稍后重试。');
       let prior=current.frame,label,translation=true;
       for(const {moving,frame:requested} of steps){
-        const frame={...prior,...requested,...(moving?{}:{singleLine:false})};
+        const frame={...prior,...requested,...(moving||requested.singleLine!==undefined?{}:{singleLine:prior.singleLine})};
         if(!Number.isFinite(frame.width)||!Number.isFinite(frame.height)||frame.width<=0||frame.height<=0||moving&&(!Number.isFinite(frame.x)||!Number.isFinite(frame.top)))throw new Error('区域尺寸无效。');
         if(geometryKeys.every(key=>Math.abs((frame[key]||0)-(prior[key]||0))<1e-7))continue;
         const before=geometrySnapshot(current.id);
         translation&&=moving;
-        set(current.id,{...current.style,moveOnly:translation,tightMove:translation&&!!current.boundarySourceFrame,nativeMove:translation&&current.nativeMove,
+        const latest=overrides.get(current.id)||current.style;
+        const boundary={};
+        if(!moving){
+          if(Number.isFinite(latest.boundaryInkWidth))boundary.boundaryInkWidth=Math.max(.01,latest.boundaryInkWidth+frame.width-prior.width);
+          if(Number.isFinite(latest.boundaryInkHeight))boundary.boundaryInkHeight=Math.max(.01,latest.boundaryInkHeight+frame.height-prior.height);
+        }
+        set(current.id,{...latest,...boundary,manualSize:!translation||!!current.style.manualSize,moveLayout:translation?(current.style.moveLayout||{...current.base,text:current.base.choiceGlyph?current.text.replace(/^\s*[○◯◦●•]\s*/u,''):current.text,width:(current.boundarySourceFrame||current.frame).width,height:current.frame.height}):undefined,moveOnly:translation,tightMove:translation&&!!current.boundarySourceFrame,nativeMove:translation&&current.nativeMove,
           positionBaseline:current.style.positionBaseline??current.base?.baselineOffset,
           frame:translation?moveGeometry(current,frame):frame});
+        if(moving)moveBoundary(current,prior,frame);
+        else app.boundaryFrames?.resize?.(current.element,prior,frame,current.scale);
         label=moving?'移动区域':'调整区域大小';
         app.sessionApi?.recordGeometry(current.id,label,before,geometrySnapshot(current.id));
         prior=frame;
@@ -731,12 +770,12 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         seen.add(current.id);
         const frame={...current.frame,...Object.fromEntries(['x','top','offsetX','offsetY'].map(key=>[key,requested[key]??current.frame[key]??0]))};
         if(!['x','top','offsetX','offsetY'].every(key=>Number.isFinite(frame[key])))throw new Error('区域位置无效。');
-        const value={...current.style,moveOnly:true,tightMove:!!current.boundarySourceFrame,nativeMove:current.nativeMove,positionBaseline:current.style.positionBaseline??current.base?.baselineOffset,frame:moveGeometry(current,frame)};validate(value);
+        const value={...current.style,moveLayout:current.style.moveLayout||{...current.base,text:current.base.choiceGlyph?current.text.replace(/^\s*[○◯◦●•]\s*/u,''):current.text,width:(current.boundarySourceFrame||current.frame).width,height:current.frame.height},moveOnly:true,tightMove:!!current.boundarySourceFrame,nativeMove:current.nativeMove,positionBaseline:current.style.positionBaseline??current.base?.baselineOffset,frame:moveGeometry(current,frame)};validate(value);
         if(!/^p\d+-/.test(current.id))throw new Error('未找到区域编号。');
         if(geometryKeys.every(key=>Math.abs((frame[key]||0)-(current.frame[key]||0))<1e-7))continue;
-        updates.push({current,value,before:geometrySnapshot(current.id)});
+        updates.push({current,value,frame,before:geometrySnapshot(current.id)});
       }
-      for(const {current,value}of updates)set(current.id,value);
+      for(const {current,value,frame}of updates){set(current.id,value);moveBoundary(current,current.frame,frame);}
       for(const {current,before}of updates)app.sessionApi?.recordGeometry(current.id,'整体移动区域',before,geometrySnapshot(current.id));
       if(!updates.length)return;
       await queueGeometryPaint(updates[0].current);
@@ -752,18 +791,49 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const left=Math.max(paper.left,bounded?origin+a.right*scale:screen.left)+1;
       const right=Math.min(paper.right,bounded?origin+b.left*scale:screen.right)-1;
       if(!(right>left))throw new Error('没有可用于居中的可见区域。');
-      return {left,right,bounded:!!bounded};
+      return {left,right,boundaryLeft:left-1,boundaryRight:right+1,bounded:!!bounded};
     };
-    const centeredFrame=({frame,rect,range,transform,native=false})=>{
-      if(rect.width>range.right-range.left+.1)throw new Error('所选区域宽于居中范围，请先调整区域宽度。');
+    const originalHorizontalBounds=current=>{
+      const item=current.base?.item,record=current.record;
+      const left=record?.leftPt??item?.transform?.[4]??current.base?.x??current.frame.x;
+      const width=record?.widthPt??(item?Math.abs(item.width):current.base?.width)??current.frame.width;
+      return {left,right:left+width};
+    };
+    const automaticCenter=({pageNum,pageWidth,pageHeight=0,source,cell,size,text='',repeatedCover=false})=>{
+      if(cell&&cell.top<100&&cell.bottom-cell.top<65)return true;
+      const free=!cell||pageHeight>0&&cell.bottom-cell.top>pageHeight*.5&&cell.right-cell.left>pageWidth*.75;
+      if(free&&size>=16&&/^(?:目\s*录|table\s+of\s+contents|contents)$/iu.test(text.trim()))return true;
+      if((pageNum!==1&&!repeatedCover)||!free)return false;
+      return size>=24||Math.abs((source.left+source.right)/2-pageWidth/2)<=Math.max(pageWidth*.05,size*.5);
+    };
+    // Repeated cover pages inherit the first cover's alignment rules only
+    // when their original large heading and its source position match.
+    const repeatsFirstCover=async pageNum=>{
+      const [first,current]=await Promise.all([app.getPageTextContent(1),app.getPageTextContent(pageNum)]);
+      const headings=content=>(content?.items||[]).filter(item=>item.str?.trim()&&Math.hypot(...item.transform.slice(0,2))>=24);
+      const key=item=>item.str.normalize('NFC').replace(/\s+/gu,' ').trim();
+      return headings(first).some(a=>headings(current).some(b=>key(a)===key(b)&&Math.abs(a.width-b.width)<4&&[0,3,4,5].every(i=>Math.abs(a.transform[i]-b.transform[i])<4)));
+    };
+    const centeredInkOffset=(best,text,font,style)=>{
+      if(best.singleLine)return best.width/2;
+      const probe=app.layoutFixedPdfText(text,font,best.size,best.leading,best.width,best.height,{baselineOffset:style.positionBaseline,verticalCenter:best.verticalCenter??!!style.verticalCenter});
+      const ink=(probe.lineInk||[]).filter(box=>box.ascent+box.descent>0&&Number.isFinite(box.left+box.right));
+      if(!ink.length)return best.width/2;
+      return (Math.max(0,Math.min(...ink.map(box=>box.left)))+Math.min(best.width,Math.max(...ink.map(box=>box.right))))/2;
+    };
+    const centeredFrame=({frame,rect,range,transform,native=false,mode='center'})=>{
+      const left=mode==='center'?range.left:(range.boundaryLeft??range.left)+(range.inset??0);
+      const right=mode==='center'?range.right:(range.boundaryRight??range.right)-(range.inset??0);
+      if(right<left||rect.width>right-left+.1)throw new Error('所选区域过宽，无法在对齐范围内放置，请先调整区域宽度。');
       const [a,b,c,d]=transform,det=a*d-b*c;
       if(!Number.isFinite(det)||Math.abs(det)<1e-8)throw new Error('页面坐标尚未就绪，请稍后重试。');
-      const shift=(range.left+range.right-rect.left-rect.right)/2;
+      const shift=mode==='left'?left-rect.left:mode==='right'?right-rect.right:(left+right-rect.left-rect.right)/2;
       const dx=d*shift/det,dy=b*shift/det;
       return {...frame,x:frame.x+dx,top:frame.top+dy,offsetX:(frame.offsetX||0)+dx,offsetY:(frame.offsetY||0)+dy,
         alignment:'left'};
     };
-    const centerSelection=async request=>{
+    const centerSelection=async (request,mode='center')=>{
+      const action=mode==='left'?'左对齐':mode==='right'?'右对齐':'居中';
       if(!request||!canEdit()||busy||batchPending||dialog.open||app.regionResize?.dragging||request.doc!==app.pdfDoc)return;
       const sequence=++generation,doc=app.pdfDoc;
       const valid=()=>doc===app.pdfDoc&&sequence===generation&&canEdit();
@@ -797,25 +867,28 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           const range=horizontalCenterRange({edges:geometry?.strokedEdges?.length?geometry.strokedEdges:geometry?.edges,
             x:((rect.left+rect.right)/2-layer.left)/scale,y:((rect.top+rect.bottom)/2-layer.top)/scale,
             origin:layer.left,scale,paper,screen:{left:screenLeft,right:screenRight}});
-          const frame=centeredFrame({frame:current.boundarySourceFrame||current.frame,rect,range,transform:viewport.transform,native:current.nativeMove});
-          const value={...current.style,moveOnly:!!current.nativeMove,nativeMove:!!current.nativeMove,tightMove:false,frame};validate(value);
+          const sourceBounds=originalHorizontalBounds(current);
+          const sourceLeft=layer.left+sourceBounds.left*scale,sourceRight=layer.left+sourceBounds.right*scale;
+          range.inset=Math.max(0,Math.min(sourceLeft-range.boundaryLeft,range.boundaryRight-sourceRight));
+          const frame=centeredFrame({frame:current.boundarySourceFrame||current.frame,rect:PDFRegionHit.rect(element,getComputedStyle(element)),range,transform:viewport.transform,native:current.nativeMove,mode});
+          const value={...current.style,alignmentIntent:mode,moveLayout:current.style.moveLayout||{...current.base,text:current.base.choiceGlyph?current.text.replace(/^\s*[○◯◦●•]\s*/u,''):current.text,width:(current.boundarySourceFrame||current.frame).width,height:current.frame.height},moveOnly:true,nativeMove:!!current.nativeMove,tightMove:!!current.boundarySourceFrame,frame};validate(value);
           const previous=overrides.get(id);
           if(previous&&Math.abs(frame.x-current.frame.x)<.001&&Math.abs(frame.top-current.frame.top)<.001&&frame.alignment===(current.frame.alignment||'left'))continue;
           snapshots.push({id,value:previous,edited:edited.has(id)});updates.push({current,value});
         }
-        if(!updates.length){app.setStatus('所选边框已居中且文字左对齐，无需调整。');return;}
-        finishHistory=app.sessionApi?.begin('居中所选内容');
+        if(!updates.length){app.setStatus(`所选区域已${action}，无需调整。`);return;}
+        finishHistory=app.sessionApi?.begin(`${action}所选内容`);
         for(const {current,value}of updates)set(current.id,value);mutated=true;
         const pages=new Set();
         for(const {current}of updates)if(!pages.has(current.pageNum)){pages.add(current.pageNum);await refresh(current);if(!valid())return;}
-        committed=true;app.setStatus(`已将 ${updates.length} 个边框水平居中，框内文字左对齐，可通过上一步撤销。`);
+        committed=true;app.setStatus(`已将 ${updates.length} 个区域${action}${mode==='center'?'':'，保留原有边距'}，可通过上一步撤销。`);
       }catch(error){
         if(valid()){
           if(mutated){
             for(const row of snapshots){if(row.value)overrides.set(row.id,row.value);else overrides.delete(row.id);if(row.edited)edited.add(row.id);else edited.delete(row.id);}
             try{if(first)await refresh(first);}catch(restoreError){console.warn('居中失败后恢复区域失败',restoreError);}
           }
-          app.setStatus(error.message||'居中失败，请重试。');
+          app.setStatus(error.message||`${action}失败，请重试。`);
         }
       }finally{finishHistory?.(committed);if(sequence===generation){busy=false;batchPending=false;findRegion(request.id,editable)?.focus({preventScroll:true});}}
     };
@@ -862,7 +935,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       state.x=event.clientX;state.y=event.clientY;
       if(!state.active){
         if(Math.hypot(state.x-state.startX,state.y-state.startY)<5)return;
-        state.candidates=pageRegions(state.page).map(element=>({id:regionId(element),rect:PDFRegionHit.rect(element,getComputedStyle(element))}));
+        state.candidates=pageRegions(state.page).map(element=>({id:regionId(element),rect:PDFRegionHit.rect(element,getComputedStyle(element),true)}));
         state.active=true;hideMenu();app.regionResize?.reset();window.getSelection()?.removeAllRanges();
         app.viewerContainer.classList.add('region-marquee-active');app.viewerContainer.setPointerCapture?.(state.pointer);
       }
@@ -890,7 +963,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const regions=[...selectedIds].map(id=>findRegion(id,editable)).filter(Boolean);
         const page=regions[0]?.closest('.page');
         if(page&&app.viewerContainer.contains(event.target)){
-          const rects=regions.map(region=>PDFRegionHit.rect(region,getComputedStyle(region)));
+          const rects=regions.map(region=>PDFRegionHit.rect(region,getComputedStyle(region),true));
           const bounds={left:Math.min(...rects.map(r=>r.left)),right:Math.max(...rects.map(r=>r.right)),
             top:Math.min(...rects.map(r=>r.top)),bottom:Math.max(...rects.map(r=>r.bottom))};
           bounds.width=bounds.right-bounds.left;bounds.height=bounds.bottom-bounds.top;
@@ -908,11 +981,21 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       menu.querySelector('button').focus({preventScroll:true});
     },true);
     const needsSmartFit=element=>{
+      const prior=element&&overrides.get(regionId(element)),priorLayout=element&&app.overflowApi.getLayout(element);
+      const native=priorLayout?.item?.transform;
+      const preferred=prior?.preferredFontSize??(native?Math.hypot(native[0],native[1]):0);
+      if(prior?.smartFit&&!prior.manualSize&&preferred>prior.fontSize+.05)return true;
       if(!element)return false;
       if(element.dataset.textOverflow==='1')return true;
       const page=element.closest('.page');if(!page)return false;
       const box=PDFRegionHit.rect(element,getComputedStyle(element)),paper=page.getBoundingClientRect();
       if(box.right>paper.right-10+.1||box.left<paper.left+1)return true;
+      if([...page.querySelectorAll(selector)].some(other=>{
+        if(other===element||other.contains(element)||element.contains(other)||regionId(other)===regionId(element))return false;
+        const css=getComputedStyle(other);if(css.display==='none'||css.visibility==='hidden'||css.opacity==='0')return false;
+        const r=PDFRegionHit.rect(other,css);
+        return r.left>box.left+2&&r.left<box.right&&r.bottom>box.top-3&&r.top<box.bottom+3;
+      }))return true;
       // 完整文字也可能已压到表格行线；边线检查不局限于红色溢出标记。
       const pageNum=Number(page.dataset.pageNumber),scale=app.getPageScale?.(pageNum)||1;
       const layer=(element.closest('.textLayer')||page).getBoundingClientRect();
@@ -921,44 +1004,44 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const cell=app.getReplacementCell?.(pageNum,(box.left-layer.left)/scale,(box.right-layer.left)/scale,baseline);
       return !!cell&&(box.top<layer.top+cell.top*scale+2-.1||box.bottom>layer.top+cell.bottom*scale-2+.1);
     };
-    // Right first, then extend left, then grow vertically, then reduce font.
+    // Preserve size: extend right, wrap downward, then try existing left room before shrinking.
     const chooseSmartFit=({frame,style,fits,minSize,dimensions,leftRoom=0})=>{
       const {width,height,singleLine}=frame,{fontSize:size,lineHeight:leading}=style;
       const original={width,height};
-      const make=(w,h,one=!!singleLine,fontSize=size,lineHeight=leading)=>({width:w,height:h,singleLine:one,size:fontSize,leading:lineHeight});
+      const make=(w,h,one=true,fontSize=size,lineHeight=leading)=>({width:w,height:h,singleLine:one,size:fontSize,leading:lineHeight});
       const test=c=>fits(c.size,c.leading,c.width,c.height,c.singleLine,c);
       const minimize=(low,high,ok)=>{
         if(ok(low))return low;
         for(let i=0;i<17;i++){const mid=(low+high)/2;if(ok(mid))high=mid;else low=mid;}
         return high;
       };
-      const right=dimensions.reduce((w,d)=>d.height>=height?Math.max(w,d.width):w,0);
+      const right=dimensions.reduce((w,d)=>Math.max(w,d.width),0);
       if(right>=width&&test(make(right,height))){
         const w=minimize(width,right,w=>test(make(w,height)));
         return make(Math.min(right,w+.02),height);
       }
-      // Test the shifted candidate, not an unshifted box of the same width:
-      // the latter crosses the right edge and incorrectly rejects left growth.
-      const leftCandidate=w=>({...make(w,height),shiftLeft:Math.max(0,w-right)});
-      if(leftRoom>0&&right+leftRoom>=width&&test(leftCandidate(right+leftRoom))){
-        const w=Math.min(right+leftRoom,minimize(Math.max(width,right),right+leftRoom,w=>test(leftCandidate(w)))+.02);
-        return leftCandidate(w);
+      // Preserve the original size and one-line layout when only ink clearance is missing.
+      for(const d of dimensions){
+        const h=Math.min(d.height,Math.max(height,size*1.4));
+        if(h<=height||!test(make(d.width,h,true)))continue;
+        const w=minimize(Math.min(width,d.width),d.width,w=>test(make(w,h,true)));
+        const fitHeight=minimize(height,h,h=>test(make(w+.02,h,true)));
+        return make(Math.min(d.width,w+.02),Math.min(h,fitHeight+.2),true);
       }
-      // Before wrapping, use the available width. Narrowing a multiline
-      // result afterwards would undo the user's horizontal expansion.
+      const shifted=w=>({...make(w,height),shiftLeft:Math.max(0,w-right)});
+      if(leftRoom>0&&right+leftRoom>=width&&test(shifted(right+leftRoom))){
+        const w=minimize(Math.max(width,right),right+leftRoom,w=>test(shifted(w)));
+        return shifted(Math.min(right+leftRoom,w+.02));
+      }
       for(const d of [...dimensions].sort((a,b)=>b.width-a.width)){
         if(d.height<=height||!test(make(d.width,d.height,false)))continue;
         const h=minimize(height,d.height,h=>test(make(d.width,h,false)));
-        return make(d.width,Math.min(d.height,h+.02),false);
-      }
-      for(const d of [...dimensions].sort((a,b)=>b.width-a.width)){
-        if(!(d.upRoom>0)||!test(make(d.width,d.height+d.upRoom,false)))continue;
-        const h=minimize(Math.max(height,d.height),d.height+d.upRoom,h=>test(make(d.width,h,false)));
-        const targetHeight=Math.min(d.height+d.upRoom,h+.02);
-        return {...make(d.width,targetHeight,false),shiftUp:Math.max(0,targetHeight-d.height)};
+        const targetHeight=Math.min(d.height,h+.02);
+        const w=minimize(Math.min(width,d.width),d.width,w=>test(make(w,targetHeight,false)));
+        return make(Math.min(d.width,w+.02),targetHeight,false);
       }
       let best=null;
-      for(const d of [original,...dimensions,...dimensions.filter(d=>d.upRoom>0).map(d=>({...d,height:d.height+d.upRoom,shiftUp:d.upRoom}))]){
+      for(const d of [original,...dimensions]){
         // Only introduce wrapping for a single line if the box can grow down.
         const one=!!singleLine&&d.height<=height;
         const scaled=n=>make(d.width,d.height,one,n,Math.max(1,leading*n/size));
@@ -990,16 +1073,16 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     // Compute safe right/bottom limits in the same coordinate space as the
     // visible neighbors. An existing overlap may not grow into a new strip.
-    const getSmartFitDimensions=({frame,origin,scale,obstacles,maxRight,maxBottom,gutter=10})=>{
+    const getSmartFitDimensions=({frame,origin,scale,obstacles,maxRight,maxBottom,gutter=0})=>{
       const {width,height}=frame;
       const coreRight=origin.left+width*scale,coreBottom=origin.top+height*scale;
-      const rightRoom=Math.min(maxRight,...obstacles.filter(r=>r.right>coreRight&&r.bottom>origin.top&&r.top<coreBottom).map(r=>r.left-gutter));
+      const rightRoom=Math.min(maxRight,...obstacles.filter(r=>r.left>origin.left+.1&&r.bottom>origin.top-3&&r.top<coreBottom+3).map(r=>r.left-gutter));
       const available=Math.max(0,(rightRoom-origin.left)/scale);
       const widths=new Set([Math.min(width,available),available]);
       for(const r of obstacles)if(r.bottom>coreBottom&&r.right>coreRight&&r.left>coreRight&&r.left<rightRoom)widths.add((r.left-origin.left-gutter)/scale);
       return [...widths].filter(w=>w>0&&w<=available).map(w=>{
         const right=origin.left+w*scale;
-        const bottomRoom=Math.min(maxBottom,...obstacles.filter(r=>r.bottom>coreBottom&&r.right>origin.left&&r.left<right).map(r=>r.top-gutter));
+        const bottomRoom=Math.min(maxBottom,...obstacles.filter(r=>r.bottom>coreBottom&&r.right>origin.left&&r.left<right).map(r=>r.top-1));
         // 绿色框下沿额外外扩 2px，候选高度须为这段装饰留出位置。
         return {width:w,height:Math.max(0,(bottomRoom-origin.top-2)/scale)};
       });
@@ -1010,13 +1093,14 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       return width>0&&height>0?{width,height}:{width:0,height:0};
     };
     const makeSmartFitProbe=({base,text,frame,style,font})=>{
-      const displayText=base.choiceGlyph?text.replace(/^\s*[○◯◦●•]\s*/u,'')
-          :Number.isFinite(base.markerLeftPt)?text.replace(/^\s*[*＊∗][ \t]*/u,''):text;
-      const inset=Number.isFinite(base.markerLeftPt)?Math.max(0,base.markerLeftPt-frame.x):0;
+      const choice=base.choiceGlyph||style.choicePrefixText;
+      const displayText=choice?text.replace(/^\s*[○◯◦●•]\s*/u,''):Number.isFinite(base.markerLeftPt)?text.replace(/^\s*[*＊∗][ \t]*/u,''):text;
+      const inset=choice?(style.choicePrefixWidth??base.paintInsetLeft??0):Number.isFinite(base.markerLeftPt)?Math.max(0,base.markerLeftPt-frame.x):0;
       return (size,leading,width,height,singleLine)=>{
           if(width<=inset)return false;
-          const baseline=Number.isFinite(style.positionBaseline)?style.positionBaseline*size/style.fontSize:undefined;
-          const result=app.layoutFixedPdfText(displayText,font,size,leading,width-inset,height,{singleLine,baselineOffset:baseline,probe:true});
+          const verticalCenter=!!style.verticalCenter;
+          const baseline=!verticalCenter&&Number.isFinite(style.positionBaseline)?style.positionBaseline:undefined;
+          const result=app.layoutFixedPdfText(displayText,font,size,leading,width-inset,height,{singleLine,baselineOffset:baseline,verticalCenter,probe:true});
           return result.lines.length&&!result.incomplete&&!result.truncated&&!result.clipped;
         };
     };
@@ -1024,11 +1108,66 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const search=style=>chooseSmartFit({frame,style,dimensions,leftRoom,minSize:limits.fontSize[0],
         fits:(size,leading,width,height,singleLine,candidate)=>accept(candidate||{size,leading,width,height,singleLine})&&makeSmartFitProbe({base,text,frame,style,font})(size,leading,width,height,singleLine)});
       const fixed=search(style);
-      if(fixed||!Number.isFinite(style.positionBaseline))return fixed;
+      if(fixed?.size>=style.fontSize-.001||!Number.isFinite(style.positionBaseline))return fixed;
       // When the original baseline clips taller glyphs at every size,
       // align ink inside the frame as a last resort. Never move the frame.
       const automatic=search({...style,positionBaseline:undefined});
-      return automatic?{...automatic,autoBaseline:true}:null;
+      return automatic&&(!fixed||automatic.size>fixed.size+.001)?{...automatic,autoBaseline:true,anchoredAlternative:fixed}:fixed;
+    };
+    // Last resort: keep the source rectangle and fit its ink inside it.
+    // This is separate from the preferred original-size expansion search.
+    const planInPlaceFit=({base,text,frame,style,font,accept=()=>true})=>{
+      const probe=makeSmartFitProbe({base,text,frame,style:{...style,verticalCenter:true,positionBaseline:undefined},font});
+      let best=null;
+      for(const singleLine of [true,false])for(const compact of [false,true]){
+        const candidate=size=>({width:frame.width,height:frame.height,singleLine,size,
+          leading:compact?Math.max(1,size*1.1):Math.max(1,style.lineHeight*size/style.fontSize),
+          verticalCenter:true,autoBaseline:true,shiftUp:0,shiftLeft:0});
+        const fits=c=>accept(c)&&probe(c.size,c.leading,c.width,c.height,c.singleLine);
+        let low=limits.fontSize[0],high=style.fontSize;
+        if(!fits(candidate(high))){
+          if(!fits(candidate(low)))continue;
+          for(let i=0;i<20;i++){const mid=(low+high)/2;if(fits(candidate(mid)))low=mid;else high=mid;}
+        }else low=high;
+        const c=candidate(low);
+        if(!best||c.size>best.size+.001)best=c;
+      }
+      return best;
+    };
+    // A batch copies the fitting/alignment operation, not a short source
+    // title's pixel width. Resolve each header against its own table cell.
+    const fittedBatchStyle=async(source,current,row)=>{
+      const copied=appliedStyle(source,current);
+      if(source.style.manualSize||!source.style.smartFit&&!source.style.alignmentIntent)return copied;
+      const base=current.base;if(!base)return copied;
+      const page=await app.pdfDoc.getPage(current.pageNum);
+      if(page.rotate%360!==0)return copied;
+      await app.getReplacementRules(current.pageNum);
+      const original=current.frame,[x0,y0,x1,y1]=page.view;
+      const baseline=y1-y0-original.top-(current.style.positionBaseline??base.baselineOffset??current.style.fontSize);
+      const cell=app.getReplacementCell(current.pageNum,original.x-x0,original.x-x0+original.width,baseline)
+        ||app.getReplacementCell(current.pageNum,original.x-x0,original.x-x0,baseline);
+      if(!cell||cell.top>(y1-y0)*.2||cell.bottom-cell.top>65||cell.left<(x1-x0)*.2)return copied;
+      const intent=source.style.alignmentIntent||'center';
+      const sourceBounds=originalHorizontalBounds(current);
+      const pad=intent==='center'?Math.max(0,Math.min(1,cell.right-sourceBounds.right)):Math.max(0,Math.min(sourceBounds.left-cell.left,cell.right-sourceBounds.right));
+      const maxWidth=cell.right-cell.left-2*pad;
+      const top=original.top,maxHeight=cell.bottom-pad-top;
+      if(!(maxWidth>0&&maxHeight>0))return copied;
+      const frame={...original,x:x0+cell.left+pad,width:Math.min(original.width,maxWidth),height:Math.min(original.height,maxHeight)};
+      const style={...copied,positionBaseline:current.style.positionBaseline,verticalCenter:!!current.style.verticalCenter};
+      const text=row.text,font=measure(await app.getReplacementMetrics(current.pageNum,text+'...',current.family||base.family,base.originalFontName,base.fontWeight,base.fontStyle),style);
+      let fit=planSmartFit({base,text,frame,style,font,dimensions:[{width:maxWidth,height:maxHeight}],leftRoom:0});
+      if(!fit)fit=planInPlaceFit({base,text,frame:{...frame,width:maxWidth,height:maxHeight},style,font});
+      if(!fit)return copied;
+      const gap=pad;
+      const x=intent==='left'?x0+cell.left+gap:intent==='right'?x0+cell.right-gap-fit.width:x0+(cell.left+cell.right-fit.width)/2;
+      const next={...updatedStyle(current,{fontSize:fit.size,lineHeight:fit.leading,verticalCenter:fit.verticalCenter??style.verticalCenter}),
+        smartFit:true,alignmentIntent:intent,manualSize:false,moveOnly:false,moveLayout:undefined,
+        frame:{...frame,x,top,width:fit.width,height:fit.height,singleLine:fit.singleLine,alignment:'left',
+          offsetX:(original.offsetX||0)+x-original.x,offsetY:original.offsetY||0}};
+      if(fit.autoBaseline)next.positionBaseline=app.layoutFixedPdfText(text,font,fit.size,fit.leading,fit.width,fit.height,{singleLine:fit.singleLine}).baselineOffset;
+      return next;
     };
     const smartFitRegion=async (id,valid)=>{
       let current,previous,wasEdited,changed=false;
@@ -1048,7 +1187,12 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(!needsSmartFit(element))return {unchanged:true};
         current=await resolve(element);
         if(!current||!valid())return;
-        const {frame,style,text,pageNum,scale,base,record}=current;
+        if(current.boundarySourceFrame)current={...current,frame:current.boundarySourceFrame};
+        const {frame,style:currentStyle,text,pageNum,scale,base,record}=current;
+        const native=base.item?.transform;
+        const preferred=currentStyle.preferredFontSize??(currentStyle.smartFit?(native?Math.hypot(native[0],native[1]):record?.fontSizePt):currentStyle.fontSize);
+        const size=Math.max(currentStyle.fontSize,preferred||0);
+        const style={...currentStyle,fontSize:size,lineHeight:currentStyle.lineHeight*size/currentStyle.fontSize};
         const font=measure(await app.getReplacementMetrics(pageNum,text+'...',current.family,
           base.originalFontName||record?.replacementFontName||record?.originalFontName,base.fontWeight||record?.fontWeight,base.fontStyle||record?.fontStyle),style);
         if(!valid()||!element.isConnected)return;
@@ -1061,13 +1205,19 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           !other.contains(target)&&!target.contains(other)&&other.textContent.trim()).flatMap(other=>{
           const css=getComputedStyle(other);
           if(css.display==='none'||css.visibility==='hidden'||css.opacity==='0')return [];
-          const rect=PDFRegionHit.rect(other,css);
+          let rect=PDFRegionHit.rect(other,css);
+          const otherLayout=app.overflowApi.getLayout(other);
+          if(otherLayout?.singleLine&&Number.isFinite(otherLayout.baselineOffset)){
+            const raw=other.getBoundingClientRect(),em=(otherLayout.fontSize||12)*scale;
+            const baseline=raw.top+otherLayout.baselineOffset*scale;
+            rect={...rect,top:Math.max(rect.top,baseline-em*.8),bottom:Math.min(rect.bottom,baseline+em*.2)};
+          }
           return rect.width&&rect.height?[{id:regionId(other),rect}]:[];
         });
         const neighbors=neighboringFrames(element);
         const beforeBox=PDFRegionHit.rect(element,getComputedStyle(element));
-        const obstacles=neighbors.map(({rect})=>rect);
-        const dimensions=[];let leftRoom=0,safeLeft=paper.left+2,safeRight=paper.right-10,safeBottom=paper.bottom-2,safeTop=paper.top+2;
+        const obstacles=neighbors.map(({rect})=>rect.left>origin.left+2?{...rect,top:rect.top-3,bottom:rect.bottom+3}:rect);
+        const dimensions=[];let autoCenter=false,boundedNote=false,centerPoint=null;let leftRoom=0,safeLeft=paper.left+2,safeRight=paper.right-1,safeBottom=paper.bottom-2,safeTop=paper.top+2;
         if(resizable){
           const pdfPage=await app.pdfDoc.getPage(pageNum);
           await app.getReplacementRules(pageNum);
@@ -1077,31 +1227,35 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           const left=frame.x-x0;
           const cell=pdfPage.rotate%360===0&&(app.getReplacementCell(pageNum,left,left+frame.width,baseline)
             ||app.getReplacementCell(pageNum,left,left,baseline));
+          boundedNote=!!record&&!!cell&&left>(pdfPage.view[2]-x0)*.6&&cell.top>100&&frame.height>style.fontSize*1.5;
+          const sourceBounds=originalHorizontalBounds(current);
+          const freeRegion=!cell||(cell.bottom-cell.top>(y1-y0)*.5&&cell.right-cell.left>(pdfPage.view[2]-x0)*.75);
+          const repeatedCover=pageNum!==1&&freeRegion&&await repeatsFirstCover(pageNum);
+          if(!valid()||!element.isConnected)return;
+          autoCenter=automaticCenter({pageNum,pageWidth:pdfPage.view[2]-x0,pageHeight:y1-y0,source:{left:sourceBounds.left-x0,right:sourceBounds.right-x0},cell,repeatedCover,size:style.fontSize,text:base.item?.str||record?._initialText||text});
+          centerPoint=cell?x0+(cell.left+cell.right)/2:(pdfPage.view[0]+pdfPage.view[2])/2;
           const layer=(element.closest('.textLayer')||page).getBoundingClientRect();
-          const maxRight=Math.min(paper.right,cell?layer.left+cell.right*scale:paper.right)-10;
+          const cellRight=Math.min(paper.right,cell?layer.left+cell.right*scale:paper.right);
+          const nativeRight=layer.left+sourceBounds.right*scale;
+          const nativeGap=Math.max(0,cellRight-nativeRight);
+          const originalGap=cell?(nativeGap<=style.fontSize*scale*1.5?nativeGap:0):1;
+          const maxRight=cellRight-originalGap;
           const maxBottom=Math.min(paper.bottom,cell?layer.top+cell.bottom*scale:paper.bottom)-2;
           safeBottom=maxBottom;safeRight=maxRight;
-          safeLeft=Math.max(paper.left,cell?layer.left+cell.left*scale:paper.left)+1;
+          const cellLeft=Math.max(paper.left,cell?layer.left+cell.left*scale:paper.left);
+          safeLeft=cellLeft+Math.min(1,Math.max(0,layer.left+sourceBounds.left*scale-cellLeft));
           safeTop=Math.max(paper.top,cell?layer.top+cell.top*scale:paper.top)+2;
-          // Native circles and required stars stay at their original coordinates.
           if(!Number.isFinite(base.markerLeftPt)){
-            const minLeft=Math.max(paper.left,cell?layer.left+cell.left*scale:paper.left,
-              ...obstacles.filter(r=>r.left<origin.left&&r.bottom>origin.top&&r.top<origin.bottom).map(r=>r.right))+1;
+            const minLeft=Math.max(safeLeft,...obstacles.filter(r=>r.right<=origin.left+.1&&r.bottom>origin.top&&r.top<origin.bottom).map(r=>r.right+1));
             leftRoom=Math.max(0,(origin.left-minLeft)/scale);
           }
           dimensions.push(...getSmartFitDimensions({frame,origin,scale,obstacles,maxRight,maxBottom}));
-          for(const dimension of dimensions){
-            const right=origin.left+dimension.width*scale;
-            const topLimit=Math.max(paper.top,cell?layer.top+cell.top*scale:paper.top,
-              ...obstacles.filter(r=>r.top<origin.top&&r.right>origin.left&&r.left<right).map(r=>r.bottom))+1;
-            dimension.upRoom=Math.max(0,(origin.top-topLimit)/scale);
-          }
         }
-        // A source box may already cross its cell bottom. Move its contents
-        // upward before accepting it, and include every neighbor in fit search.
+        // Keep the source origin fixed; reject growth beyond the cell or
+        // into neighboring text instead of translating the region.
         const placement=c=>{
           const bottomGap=c.singleLine?0:2;
-          const shift=Math.max(c.shiftUp||0,(origin.top+c.height*scale+bottomGap-safeBottom)/scale,0);
+          const shift=c.shiftUp||0;
           // Wrapping removes the single-line choice-row rule, restoring the
           // border's 2px top overhang. Include it before choosing a candidate.
           const borderTop=element.dataset.choiceRow==='1'&&!c.singleLine?-2:Math.min(0,beforeBox.top-origin.top);
@@ -1114,13 +1268,27 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           }
           return shift;
         };
-        let best=planSmartFit({base,text,frame,style,font,dimensions,leftRoom,accept:c=>placement(c)!==null});
+        const inPlaceFrame={...frame,
+          width:Math.max(.01,Math.min(frame.width,(safeRight-origin.left)/scale)),
+          height:Math.max(.01,Math.min(frame.height,(safeBottom-origin.top)/scale))};
+        let best=boundedNote?planInPlaceFit({base,text,frame:inPlaceFrame,style,font,accept:c=>placement(c)!==null}):planSmartFit({base,text,frame,style,font,dimensions,leftRoom,accept:c=>placement(c)!==null});
+        if(best?.autoBaseline&&!best.verticalCenter&&!style.verticalCenter&&Number.isFinite(style.positionBaseline)){
+          const ink=app.layoutFixedPdfText(text,font,best.size,best.leading,best.width,best.height,{singleLine:best.singleLine});
+          const anchored={...best,shiftUp:ink.baselineOffset-style.positionBaseline};
+          if(placement(anchored)!==null)best=anchored;
+          else best=best.anchoredAlternative||planInPlaceFit({base,text,frame:inPlaceFrame,style,font,accept:c=>placement(c)!==null});
+        }
+        if(!best)best=planInPlaceFit({base,text,frame:inPlaceFrame,style,font,accept:c=>placement(c)!==null});
+        if(best&&autoCenter){
+          const centered={...best,shiftLeft:frame.x+centeredInkOffset(best,text,font,style)-centerPoint};
+          if(placement(centered)!==null)best=centered;
+        }
         if(best){const shift=placement(best);best=shift===null?null:{...best,shiftUp:shift};}
         if(!best)return {error:'无法在不遮挡相邻区域的情况下完整显示文字，未修改。'};
         previous=overrides.get(current.id);wasEdited=edited.has(current.id);
-        const nextStyle=updatedStyle(current,{fontSize:best.size,lineHeight:best.leading});
-        if(best.autoBaseline)nextStyle.positionBaseline=undefined;
-        set(current.id,{...nextStyle,
+        const nextStyle={...updatedStyle(current,{fontSize:best.size,lineHeight:best.leading}),verticalCenter:best.verticalCenter??!!style.verticalCenter,positionBaseline:style.positionBaseline};
+        if(best.autoBaseline){const probe=app.layoutFixedPdfText(text,font,best.size,best.leading,best.width,best.height,{singleLine:best.singleLine});nextStyle.positionBaseline=probe.baselineOffset;}
+        set(current.id,{...nextStyle,choicePrefixText:base.choiceGlyph?.symbol||current.style.choicePrefixText,choicePrefixWidth:base.choiceGlyph?(base.paintInsetLeft||0):current.style.choicePrefixWidth,smartFit:true,preferredFontSize:style.fontSize,alignmentIntent:autoCenter?'center':undefined,manualSize:false,renderChoiceText:!!base.choiceGlyph||!!current.style.renderChoiceText,moveLayout:undefined,
           frame:{...frame,x:frame.x-(best.shiftLeft||0),top:frame.top-(best.shiftUp||0),offsetY:(frame.offsetY||0)-(best.shiftUp||0),offsetX:(frame.offsetX||0)-(best.shiftLeft||0),alignment:'left',width:best.width,height:best.height,singleLine:best.singleLine}});
         changed=true;
         await refresh(current);
@@ -1137,7 +1305,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }))throw new Error('调整后会遮挡相邻区域，已恢复原排版。');
         const result=painted&&app.overflowApi.getLayout(painted);
         if(result&&(result.incomplete||result.truncated||result.clipped))throw new Error('刷新后文字仍不完整，已恢复原排版。');
-        return {changed:true,shrunk:best.size!==style.fontSize};
+        return {changed:true,shrunk:best.size<currentStyle.fontSize-.001};
       }catch(err){
         if(valid()){
           if(changed){
@@ -1174,6 +1342,76 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       }catch(err){if(valid())app.setStatus(err.message||'智能处理失败，请重试。');}
       finally{finishHistory?.(changed>0);if(sequence===generation)busy=false;}
     };
+    let rangeRunning=false,rangeDoc=null;
+    const rangeDialog=document.createElement('dialog');rangeDialog.className='smart-merge-modal smart-process-modal';
+    rangeDialog.setAttribute('aria-labelledby','smartProcessText');
+    rangeDialog.innerHTML='<form class="smart-merge-dialog" novalidate><div class="smart-merge-text" id="smartProcessText">请输入需要智能处理的页码范围。仅处理范围内的红框，处理逻辑与右键“智能处理”相同。</div><div class="smart-merge-range"><label class="smart-merge-field"><span>起始页码</span><input type="number" id="smartProcessStartPage" min="1" step="1" inputmode="numeric"></label><label class="smart-merge-field"><span>结束页码</span><input type="number" id="smartProcessEndPage" min="1" step="1" inputmode="numeric"></label></div><div class="smart-merge-error" role="alert" aria-live="polite"></div><div class="smart-merge-actions"><button type="submit" class="smart-merge-btn-confirm">确定</button><button type="button" class="smart-merge-btn-cancel">取消</button></div></form>';
+    document.body.append(rangeDialog);
+    const rangeStart=rangeDialog.querySelector('#smartProcessStartPage'),rangeEnd=rangeDialog.querySelector('#smartProcessEndPage'),rangeError=rangeDialog.querySelector('.smart-merge-error');
+    const closeRange=()=>{if(rangeDialog.open)rangeDialog.close();rangeDialog.classList.remove('show');};
+    rangeDialog.querySelector('.smart-merge-btn-cancel').addEventListener('click',closeRange);
+    rangeDialog.addEventListener('close',()=>rangeDialog.classList.remove('show'));
+    const runSmartRange=async(start,end)=>{
+      const doc=app.pdfDoc;if(!doc||doc!==rangeDoc||rangeRunning||batchPreview.applying||app.exportedPdf||!app.mergeApi.unmergeLocked||app.jsonFileInput.dataset.importing)return;
+      if(batchPreview.open){const completed=batchCompletion;batchPreview.cancel();await completed;}
+      if(doc!==app.pdfDoc||busy||batchPending)return;
+      await app.regionResize?.whenKeyboardSettled?.();await whenGeometrySettled(true);
+      if(doc!==app.pdfDoc)return;
+      const boundaries=app.viewerContainer.classList.contains('show-span-boundaries');
+      const sequence=++generation,originPage=app.pdfViewer.currentPageNumber,scrollTop=app.viewerContainer.scrollTop,scrollLeft=app.viewerContainer.scrollLeft;
+      const valid=()=>doc===app.pdfDoc&&sequence===generation&&canEdit();
+      const progress=text=>{batchMessage.textContent=text;};
+      let finishHistory,changed=0,checked=0,unchanged=0,failed=0,failedPages=0;
+      const reportProgress=number=>progress(`正在智能处理：第 ${number} / ${end} 页 · 已检查 ${checked} 个 · 已调整 ${changed} 个红框${unchanged+failed?` · ${unchanged+failed} 个未调整`:''}…`);
+      rangeRunning=true;busy=true;batchLoading.hidden=false;app.regionResize?.reset();app.updateUnmergeBtn();
+      try{
+        finishHistory=app.sessionApi?.begin(`智能处理第 ${start} - ${end} 页红框`);
+        if(!boundaries)app.setSpanBoundariesVisible(true);
+        for(let number=start;number<=end&&valid();number++){
+          reportProgress(number);await app.yieldPdfUi();
+          try{
+            app.pdfViewer.currentPageNumber=number;
+            const layer=await app.smartMerge.ensurePageTextLayer(number,{preserveRendering:true});
+            await app.pageTextLayerRefreshTasks?.get(number);if(!valid())return;
+            if(!layer)throw new Error('页面文字层未就绪');
+            await app.prepareImportedReplacementLayouts(number);app.applyImportedTexts(number,{deferBackground:true});
+            await app.refreshImportedPageBackgrounds(number);if(!valid())return;
+            const page=app.getPageDiv(number)||layer.closest('.page');app.overflowApi.scan(page);
+            const ids=[...new Set([...page.querySelectorAll(selector)].filter(element=>element.dataset.textOverflow==='1'&&editable(element)).map(regionId))];
+            for(const id of ids){
+              if(!valid())return;
+              // Earlier fits may already have resolved a neighboring red frame.
+              const element=findRegion(id,editable);if(element?.dataset.textOverflow!=='1')continue;
+              checked++;reportProgress(number);await app.yieldPdfUi();
+              const result=await smartFitRegion(id,valid);
+              if(result?.changed)changed++;else if(result?.unchanged)unchanged++;else failed++;
+              reportProgress(number);await app.yieldPdfUi();
+            }
+          }catch(error){if(!valid())return;failedPages++;console.warn(`批量智能处理第 ${number} 页失败:`,error);}
+        }
+        if(valid())app.setStatus(`已智能处理第 ${start} - ${end} 页：检查 ${checked} 个红框，调整 ${changed} 个${unchanged?`，${unchanged} 个无需调整`:''}${failed?`，${failed} 个保留原样`:''}${failedPages?`，${failedPages} 页未能处理`:''}，可通过上一步撤销。`);
+      }catch(error){if(valid())app.setStatus(error.message||'批量智能处理失败');}
+      finally{
+        if(doc===app.pdfDoc&&sequence===generation){
+          app.pdfViewer.currentPageNumber=originPage;app.viewerContainer.scrollTop=scrollTop;app.viewerContainer.scrollLeft=scrollLeft;
+          if(!boundaries)app.setSpanBoundariesVisible(false);
+          finishHistory?.(changed>0);rangeRunning=false;busy=false;batchLoading.hidden=true;app.updateUnmergeBtn();
+        }else finishHistory?.(false);
+      }
+    };
+    app.byId('smartProcessBtn')?.addEventListener('click',()=>{
+      const previewIdle=batchPreview.open&&!batchPreview.applying;
+      if(!app.pdfDoc||((busy||batchPending)&&!previewIdle)||rangeRunning||rangeDialog.open||batchPreview.applying||dialog.open||app.sessionApi?.busy||!app.mergeApi.unmergeLocked||app.exportedPdf||app.jsonFileInput.dataset.importing)return;
+      rangeDoc=app.pdfDoc;const total=rangeDoc.numPages;
+      rangeStart.max=rangeEnd.max=String(total);rangeStart.value='1';rangeEnd.value=String(total);rangeError.textContent='';
+      rangeDialog.classList.add('show');rangeDialog.showModal();rangeStart.focus();
+    });
+    rangeDialog.querySelector('form').addEventListener('submit',event=>{
+      event.preventDefault();const total=app.pdfDoc?.numPages||0,start=Number(rangeStart.value),end=Number(rangeEnd.value);
+      if(!/^\d+$/.test(rangeStart.value)||!/^\d+$/.test(rangeEnd.value)||start<1||end<start||end>total){rangeError.textContent=`请输入 1 - ${total} 之间的整数页码，起始页码不能大于结束页码。`;return;}
+      if(app.pdfDoc!==rangeDoc){closeRange();return;}
+      closeRange();void runSmartRange(start,end);
+    });
     smartProcess.addEventListener('click',()=>{
       const request=contextTarget;
       hideMenu();
@@ -1228,10 +1466,30 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       await app.regionResize?.whenKeyboardSettled?.();
       if(!valid())return false;
       const currentPage=Math.max(1,Math.min(doc.numPages,app.pdfViewer.currentPageNumber||1));
-      const start=direction&&fromId?Number(/^p(\d+)-/.exec(fromId)?.[1])||currentPage:currentPage;
+      const firstDocumentRed=redOnly&&direction===0;
+      const start=firstDocumentRed?1:direction&&fromId?Number(/^p(\d+)-/.exec(fromId)?.[1])||currentPage:currentPage;
       const step=direction||1;
       let fullyScanned=true;
       for(let number=start;number>=1&&number<=doc.numPages;number+=step){
+        if(firstDocumentRed){
+          // Search PDF layout models in page order. Do not render every page
+          // of a large document just to discover that it has no red regions.
+          if(number===1||number%8===0){app.setStatus(`正在查找整份文档的第一个红框：${number} / ${doc.numPages} 页…`);await app.yieldPdfUi();}
+          if(!valid())return false;
+          try{await app.prepareImportedReplacementLayouts(number);}catch(error){
+            if(!valid())return false;
+            throw new Error(`第 ${number} 页红框检查失败：${error.message}`);
+          }
+          if(!valid())return false;
+          const incomplete=layout=>!!layout&&(layout.incomplete??!!(layout.truncated||layout.clipped));
+          const layouts=await app.getPlainReplacementLayouts(number);
+          if(!valid())return false;
+          const candidate=[...layouts.values()].some(incomplete)
+            ||app.mergeRecords.some(record=>record.pageNum===number&&incomplete(record.replacementFixed))
+            ||app.pdfViewer.getPageView(number-1)?.div?.querySelector('[data-text-overflow="1"]');
+          if(!candidate)continue;
+          app.pdfViewer.scrollPageIntoView({pageNumber:number});
+        }
         const layer=await app.smartMerge.ensurePageTextLayer(number,{preserveRendering:true});
         if(!valid())return false;
         let page=app.pdfViewer.getPageView(number-1)?.div;
@@ -1242,6 +1500,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           page=app.pdfViewer.getPageView(number-1)?.div;
         }
         if(redOnly&&(!layer||!page)){
+          if(firstDocumentRed)throw new Error(`第 ${number} 页尚未完成渲染，未跳过该页的红框。`);
           fullyScanned=false;
           if(number===start)return true;
           continue;
@@ -1250,7 +1509,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
           if(redOnly)app.overflowApi.scan(page);
           const regions=pageRegions(page,redOnly),found=direction&&number===start&&fromId?regions.findIndex(element=>regionId(element)===fromId):-1;
           const index=direction===0?0:(found>=0?found:direction>0?-1:regions.length)+direction;
-          if(redOnly&&number===start&&(found<0||regions[found].dataset.textOverflow!=='1'))return true;
+          if(redOnly&&direction!==0&&number===start&&(found<0||regions[found].dataset.textOverflow!=='1'))return true;
           let next=regions[index];
           if(redOnly){
             for(let i=index;i>=0&&i<regions.length;i+=step){
@@ -1258,10 +1517,11 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
               if(next)break;
             }
           }
-          if(next){select(next);next.scrollIntoView({block:'center',inline:'nearest',behavior:'auto'});return true;}
+          if(next){if(firstDocumentRed&&selectedIds.size>1)select(null);select(next);next.scrollIntoView({block:'center',inline:'nearest',behavior:'auto'});if(firstDocumentRed)app.setStatus(`已定位第 ${number} 页的第一个红框。`);return true;}
         }
-        if(direction===0)break;
+        if(direction===0&&!firstDocumentRed)break;
       }
+      if(redOnly&&direction===0){app.setStatus('整份文档没有红框。');return true;}
       if(redOnly)return fullyScanned&&boundaryFrom===fromId?{boundary:direction,fromId}:true;
       app.setStatus(direction===0?'当前页没有可选中的文字框。':fromId?(direction>0?'已选中最后一个框。':'已选中第一个框。'):'没有可选中的文字框。');
       return true;
@@ -1300,16 +1560,17 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         return;
       }
       const within=event.target===app.viewerContainer||app.viewerDiv.contains(event.target);
-      if(!within||!canNavigate()||event.ctrlKey||event.metaKey||event.altKey||event.isComposing||event.target.closest?.('input,textarea,select,button,a,[contenteditable]:not([contenteditable="false"]),dialog'))return;
-      const redOnly=!event.shiftKey&&(event.key==='['||event.key===']');
-      if(redOnly&&(!selectedId||findRegion(selectedId,editable)?.dataset.textOverflow!=='1'))return;
+      const firstRed=event.shiftKey&&event.key===' ';
+      if((!within&&!firstRed)||!canNavigate()||event.ctrlKey||event.metaKey||event.altKey||event.isComposing||event.target.closest?.('input,textarea,select,button,a,[contenteditable]:not([contenteditable="false"]),dialog'))return;
+      const redOnly=firstRed||!event.shiftKey&&(event.key==='['||event.key===']');
+      if(redOnly&&!firstRed&&(!selectedId||findRegion(selectedId,editable)?.dataset.textOverflow!=='1'))return;
       if(redOnly||event.key===' '||event.key==='Tab'){
         event.preventDefault();event.stopImmediatePropagation();
         const status=app.statusEl?.textContent;
         if(status===redBoundaryMessage(-1)||status===redBoundaryMessage(1))app.setStatus('');
         // 长按仅保留一个同方向的重复请求，手动逐次按键仍逐次切换。
         const direction=event.key===' '?0:event.shiftKey||event.key==='['?-1:1;
-        if(event.repeat&&navigationQueue.some(request=>request.direction===direction&&request.redOnly===redOnly))return;
+        if(event.repeat&&(firstRed&&navigating||navigationQueue.some(request=>request.direction===direction&&request.redOnly===redOnly)))return;
         navigationQueue.push({direction,redOnly,
           boundaryFrom:redOnly&&!event.repeat?selectedId:null});void navigate();return;
       }
@@ -1319,7 +1580,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       event.preventDefault();event.stopImmediatePropagation();
       select(element);open(element).catch(err=>app.setStatus(`无法打开区域设置：${err.message}`));
     },true);
-    return Object.freeze({ get canEdit(){return canEdit();}, select, get selectedIds(){return [...selectedIds];}, get selected(){return selectedId?findRegion(selectedId,editable):null;}, has, pages, measure, layout, set, resolve, resolveSelection, moveGroup, transformMany, geometrySnapshot, restoreGeometry, restoreGeometries, whenGeometrySettled, suspend:()=>{batchPreview.cancel();clearMarquee();hideMenu();navigationEpoch++;navigationQueue.length=0;if(!busy){generation++;close();}}, snapshot:()=>({overrides:[...overrides],edited:[...edited]}), restore:saved=>{overrides.clear();edited.clear();for(const [id,value] of saved.overrides)set(id,value);for(const id of saved.edited)edited.add(id);decorateAll();}, resize:(current,frame)=>transform(current,frame), move:(current,frame)=>transform(current,frame,true), find:locate, get editing(){return busy||batchPending||dialog.open||!!marquee?.active;}, remove:id=>{edited.delete(id);const removed=overrides.delete(id);decorateAll();return removed;}, refresh:decorateAll, get:id=>overrides.get(id), get size(){return overrides.size;},
-      reset() { batchPreview.cancel();clearMarquee();hideMenu();batchPending=false;batchLoading.hidden=true;navigationEpoch++;navigationQueue.length=0;dirtyPages.clear();resetGeometryPaint();decorateWholeDocument=false;generation++;selectedId=null;selectedIds.clear();overrides.clear();edited.clear();if(timer!==null){clearTimeout(timer);timer=null;}decorateAll();busy=false;target=null;opener=null;error.textContent='';form.querySelectorAll('button,input').forEach(element=>element.disabled=false);if(dialog.open)dialog.close(); }
+    return Object.freeze({ get canEdit(){return canEdit();}, select, get selectedIds(){return [...selectedIds];}, get selected(){return selectedId?findRegion(selectedId,editable):null;}, has, pages, measure, layout, set, resolve, resolveSelection, moveGroup, transformMany, geometrySnapshot, restoreGeometry, restoreGeometries, whenGeometrySettled, suspend:()=>{batchPreview.cancel();clearMarquee();hideMenu();navigationEpoch++;navigationQueue.length=0;if(!busy){generation++;close();}}, snapshot:()=>({overrides:[...overrides],edited:[...edited]}), restore:saved=>{overrides.clear();edited.clear();for(const [id,value] of saved.overrides)set(id,value);for(const id of saved.edited)edited.add(id);decorateAll();}, resize:(current,frame)=>transform(current,frame), move:(current,frame)=>transform(current,frame,true), find:locate, get rangeRunning(){return rangeRunning;}, get editing(){return busy||batchPending||dialog.open||rangeDialog.open||!!marquee?.active;}, remove:id=>{edited.delete(id);const removed=overrides.delete(id);decorateAll();return removed;}, refresh:decorateAll, get:id=>overrides.get(id), get size(){return overrides.size;},
+      reset() { closeRange();rangeRunning=false; batchPreview.cancel();clearMarquee();hideMenu();batchPending=false;batchLoading.hidden=true;navigationEpoch++;navigationQueue.length=0;dirtyPages.clear();resetGeometryPaint();decorateWholeDocument=false;generation++;selectedId=null;selectedIds.clear();overrides.clear();edited.clear();if(timer!==null){clearTimeout(timer);timer=null;}decorateAll();busy=false;target=null;opener=null;error.textContent='';form.querySelectorAll('button,input').forEach(element=>element.disabled=false);if(dialog.open)dialog.close(); }
     });
   }});

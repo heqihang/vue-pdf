@@ -1,6 +1,11 @@
 /** 框选使用可见边框，不使用可能更宽的透明文字布局盒。 */
 export const PDFRegionHit=Object.freeze({
-  rect(element,css){
+  rect(element,css,visible=false){
+    if(visible&&element.dataset.contentFrame){
+      try{const [x,y,width,height]=JSON.parse(element.dataset.contentFrame),raw=element.getBoundingClientRect();
+        if([x,y,width,height].every(Number.isFinite)&&width>0&&height>0)return {left:raw.left+x,top:raw.top+y,right:raw.left+x+width,bottom:raw.top+y+height,width,height};
+      }catch{}
+    }
     const raw=element.getBoundingClientRect(),match=/^matrix\(([^)]+)\)$/.exec(css.transform||'');
     const m=match?match[1].split(',').map(Number):[1,0,0,1,0,0];
     if(!m.every(Number.isFinite))return raw;
@@ -24,3 +29,4 @@ export const PDFRegionHit=Object.freeze({
     return width>=Math.min(2,rect.width/2)&&height>=Math.min(2,rect.height/2);
   }
 });
+

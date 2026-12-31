@@ -14,6 +14,7 @@ const embedCanvasPng = async (pdfLibDoc, canvas, imageCache) => {
     };
 
 const drawPdfVectorLines = (page, font, layout, x, topY, bounds, color = 'rgb(0, 0, 0)') => {
+      if(layout.prefixText){drawPdfVectorLines(page,font,{...layout,prefixText:undefined,lines:[layout.prefixText],alignment:'left',width:layout.paintInsetLeft,clip:false},x-(layout.paintInsetLeft||0),topY,null,color);}
       const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(color);
       const values = hex ? (hex[1].length === 3 ? [...hex[1]].map(value => value + value).join('') : hex[1]).match(/../g).map(value => parseInt(value, 16)) : color.match(/\d+(?:\.\d+)?/g);
       const rgb = (values?.length >= 3 ? values.slice(0, 3) : [0, 0, 0]).map(value => Math.max(0, Math.min(255, Number(value))) / 255);
@@ -138,6 +139,7 @@ const drawPlainImportedEdit = async (pdfLibDoc, pages, edit, fontCache, imageCac
       layout.clip = !!edit.replacementLayout?.fixedBounds;
       layout.baselineOffset = edit.replacementLayout?.baselineOffset;
       layout.alignment=edit.replacementLayout?.alignment;
+      layout.prefixText=edit.replacementLayout?.prefixText;layout.paintInsetLeft=edit.replacementLayout?.paintInsetLeft;
       const inset=edit.replacementLayout?.paintInsetLeft||0;
       drawPdfVectorLines(page, font, layout, x+inset, topY, singleLine && !layout.clip ? null : {
         x:x+inset,
@@ -195,7 +197,7 @@ const generateEditedPdf = async (options={}) => {
         if(onlyPage&&merge.pageNum!==onlyPage)return false;
         const initialText = merge._initialText ?? merge.mergedText;
         const text = app.importedTexts.get(merge.dataId) ?? merge.mergedText;
-        return app.regionEditor.has(merge.dataId) || !!merge.replacementFlow || String(text ?? '') !== String(initialText ?? '');
+        return app.fontSettings.allText || app.regionEditor.has(merge.dataId) || !!merge.replacementFlow || String(text ?? '') !== String(initialText ?? '');
       });
       if (editedMerges.length === 0 && plainImportedEdits.length === 0 && !omitted.size) return null;
 

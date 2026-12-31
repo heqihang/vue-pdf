@@ -1,3 +1,4 @@
+import { PDFRegionHit } from './pdf-region-hit.js'
 import { PDFRegionGroupMove } from './pdf-region-group-move.js'
 import { PDFRegionPreview } from './pdf-region-preview.js'
 import * as PDFLib from 'pdf-lib'
@@ -17,6 +18,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     for(const [axis,name]of [['move','拖动移动区域'],['x','拖动调整宽度'],['y','拖动调整高度']]){
       const button=document.createElement('button');button.type='button';button.className='region-resize-handle';button.dataset.axis=axis;button.hidden=true;button.title=axis==='move'?'拖动移动区域（多选时整体移动）；方向键微调（多选时整体移动），Shift 加速':name;if(axis==='move')button.textContent='✥';button.setAttribute('aria-label',button.title);overlay.append(button);
     }
+    const visibleOutline=document.createElement('div');visibleOutline.className='region-resize-visible-frame';visibleOutline.hidden=true;
+    Object.assign(visibleOutline.style,{position:'absolute',pointerEvents:'none',boxSizing:'border-box',borderStyle:'dashed'});overlay.insertBefore(visibleOutline,overlay.querySelector('.region-resize-handle'));
     document.body.append(erase,overlay);
     let current=null,drag=null,sequence=0,suppressedUntil=0,pointerTarget=null;
     // 链接注释层可能盖住文字；实际命中框时也同步最上层元素的光标。
@@ -26,10 +29,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       pointerTarget=target?.setAttribute?target:null;
       pointerTarget?.setAttribute('data-region-pointer','1');
     };
-    const boundaryObserver=new MutationObserver(()=>{
-      if(current&&!drag){overlay.dataset.selected=current.element.dataset.regionSelected==='1'?'1':'0';
-      overlay.dataset.incomplete=current.element.dataset.textOverflow==='1'?'1':'0';overlay.dataset.multiline=current.element.dataset.regionLines==='1'?'0':'1';}
-    });
+    const boundaryObserver=new MutationObserver(()=>{if(current&&!drag)position(current);});
     const matrix=element=>{
       const match=/^matrix\(([^)]+)\)$/.exec(getComputedStyle(element).transform||'');
       const values=match?match[1].split(',').map(Number):[1,0,0,1,0,0];
@@ -46,6 +46,18 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const left=origin.x+Math.min(...vx),top=origin.y+Math.min(...vy),right=origin.x+Math.max(...vx),bottom=origin.y+Math.max(...vy);
       return {m,origin,rect:{left,top,right,bottom,width:right-left,height:bottom-top}};
     };
+    const visibleRect=info=>app.boundaryFrames?.rect(info.element)||PDFRegionHit.rect(info.element,getComputedStyle(info.element),true);
+    const capturePresentation=(info,g)=>({rect:visibleRect(info),origin:{...g.origin},width:info.frame.width,height:info.frame.height});
+    const presentationRect=(info,frame,g)=>{
+      const base=info.presentation;
+      if(!base)return visibleRect(info);
+      const dx=g.origin.x-base.origin.x,dy=g.origin.y-base.origin.y;
+      const left=base.rect.left+dx,top=base.rect.top+dy;
+      const width=Math.max(1,base.rect.width+(frame.width-base.width)*info.scale*g.m[0]);
+      const height=Math.max(1,base.rect.height+(frame.height-base.height)*info.scale*g.m[3]);
+      return {left,top,right:left+width,bottom:top+height,width,height};
+    };
+    const upright=g=>g.m[0]>0&&g.m[3]>0&&Math.abs(g.m[1])+Math.abs(g.m[2])<.0001;
     const showEdge=axis=>{
       for(const button of overlay.querySelectorAll('.region-resize-handle'))button.hidden=button.dataset.axis!==axis;
     };
@@ -59,6 +71,11 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const t=Math.max(0,Math.min(1,((event.clientX-a.x)*x+(event.clientY-a.y)*y)/length));
         return Math.hypot(event.clientX-a.x-t*x,event.clientY-a.y-t*y);
       };
+      const g=geometry(info);
+      if(upright(g)){
+        const r=presentationRect(info,info.frame,g),right=distance({x:r.right,y:r.top},{x:r.right,y:r.bottom}),bottom=distance({x:r.left,y:r.bottom},{x:r.right,y:r.bottom});
+        return Math.min(right,bottom)<=7?(right<=bottom?'x':'y'):null;
+      }
       const bottom=h+frameBottomGap(info);
       const edges=[['x',point(w,-frameTopGap),point(w,bottom)],['y',point(0,bottom),point(w,bottom)]];
       const nearest=edges.map(([axis,a,b])=>({axis,distance:distance(a,b)})).sort((a,b)=>a.distance-b.distance)[0];
@@ -66,7 +83,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
     };
     const actionAt=(info,event)=>{
       if(!Number.isFinite(event?.clientX)||!Number.isFinite(event?.clientY))return null;
-      const {origin,m}=geometry(info);
+      const g=geometry(info),{origin,m}=g;
+      if(upright(g)){const r=presentationRect(info,info.frame,g);return Math.hypot(event.clientX-r.left,event.clientY-r.top)<=20?'move':edgeAt(info,event);}
       return Math.hypot(event.clientX-origin.x+m[2]*frameTopGap,event.clientY-origin.y+m[3]*frameTopGap)<=20?'move':edgeAt(info,event);
     };
     const position=(info,frame=info.frame,g=geometry(info))=>{
@@ -74,13 +92,28 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       overlay.dataset.selected=info.element.dataset.regionSelected==='1'?'1':'0';
       overlay.dataset.incomplete=info.element.dataset.textOverflow==='1'?'1':'0';
       overlay.dataset.multiline=info.element.dataset.regionLines==='1'?'0':'1';
-      info.element.dataset.regionOverlayActive='1';
       const drawing=drag?.moved||!!info.liveGeometry;
       overlay.dataset.dragging=drawing?'1':'0';
-      if(drawing)info.element.dataset.regionOverlayDragging='1';else delete info.element.dataset.regionOverlayDragging;
+      if(info.element.dataset.regionOverlayActive!=='1')info.element.dataset.regionOverlayActive='1';
+      if(drawing){if(info.element.dataset.regionOverlayDragging!=='1')info.element.dataset.regionOverlayDragging='1';}else if(info.element.dataset.regionOverlayDragging)delete info.element.dataset.regionOverlayDragging;
+      if(upright(g)){
+        const r=presentationRect(info,frame,g),border=info.element.dataset.regionSelected==='1'?2:1;
+        const originX=g.origin.x-g.m[2]*frameTopGap,originY=g.origin.y-g.m[3]*frameTopGap;
+        const left=(r.left-originX)/g.m[0]-border,top=(r.top-originY)/g.m[3]-border,width=r.width/g.m[0],height=r.height/g.m[3];
+        overlay.style.borderColor='transparent';
+        Object.assign(visibleOutline.style,{left:left+'px',top:top+'px',width:width+'px',height:height+'px',borderWidth:border+'px',borderStyle:border===2?'solid':'dashed',borderColor:info.element.dataset.textOverflow==='1'?'#ef4444':info.element.dataset.regionLines==='1'?'#2563eb':'#059669'});
+        visibleOutline.hidden=!drawing;
+        for(const button of overlay.querySelectorAll('.region-resize-handle')){
+          const axis=button.dataset.axis;
+          if(axis==='x')Object.assign(button.style,{right:'auto',bottom:'auto',left:(left+width-7)+'px',top:top+'px',width:'14px',height:height+'px'});
+          if(axis==='y')Object.assign(button.style,{right:'auto',bottom:'auto',left:left+'px',top:(top+height-7)+'px',width:width+'px',height:'14px'});
+          if(axis==='move')Object.assign(button.style,{left:(left-10)+'px',top:(top-10)+'px'});
+        }
+      }else{overlay.style.removeProperty('border-color');visibleOutline.hidden=true;for(const button of overlay.querySelectorAll('.region-resize-handle'))button.removeAttribute('style');}
+
       overlay.hidden=false;
     };
-    const clearActive=()=>{boundaryObserver.disconnect();current?.element.removeAttribute('data-region-overlay-active');current?.element.removeAttribute('data-region-overlay-dragging');};
+    const clearActive=()=>{visibleOutline.hidden=true;boundaryObserver.disconnect();current?.element.removeAttribute('data-region-overlay-active');current?.element.removeAttribute('data-region-overlay-dragging');};
     const hide=()=>{if(drag)return;setRegionPointer(null);showEdge(null);clearActive();current=null;sequence++;preview.hidden=erase.hidden=overlay.hidden=true;};
     const show=async (element,event)=>{
       if(!app.regionEditor.canEdit||app.mergeMode||app.unmergeMode){hide();return;}
@@ -88,7 +121,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(current?.element===element&&element.isConnected&&Math.abs(current.scale-app.getPageScale(current.pageNum))<.0001){sequence++;position(current);showEdge(actionAt(current,event));return;}
       const own=++sequence,info=await app.regionEditor.resolve(element);
       if(!info||own!==sequence||drag||app.regionEditor.editing||!app.regionEditor.canEdit)return;
-      clearActive();preview.hidden=erase.hidden=true;current=info;boundaryObserver.observe(element,{attributes:true,attributeFilter:['data-text-overflow','data-region-lines','data-region-selected']});position(info);showEdge(actionAt(info,event));
+      clearActive();preview.hidden=erase.hidden=true;current=info;boundaryObserver.observe(element,{attributes:true,attributeFilter:['data-text-overflow','data-region-lines','data-region-selected','data-content-frame']});position(info);showEdge(actionAt(info,event));
     };
     const shiftFrame=(info,dx,dy)=>{
       const t=app.pdfViewer.getPageView(info.pageNum-1).viewport.transform||[info.scale,0,0,-info.scale,0,0];
@@ -114,7 +147,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         }
       }
       const delta=lo<=hi?Math.max(lo,Math.min(hi,isX?localX:localY)):0;
-      const frame={...info.frame,[isX?'width':'height']:length+delta,singleLine:false,alignment:'left'};
+      const frame={...info.frame,[isX?'width':'height']:length+delta,singleLine:isX?info.frame.singleLine:false,alignment:'left'};
       return {frame,geometry:g};
     };
     const clampedFrame=(info,g,axis,dx,dy)=>resizedFrame(info,g,axis,dx,dy).frame;
@@ -196,10 +229,13 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const key=`${state.frame.width}:${state.frame.height}:${!!state.frame.singleLine}:${state.frame.alignment}`;
       if(state.layoutKey!==key){
         state.layoutKey=key;
-        state.layout=state.axis==='move'&&state.info.base.lines?{...state.info.base,alignment:state.info.boundarySourceFrame?'left':state.frame.alignment||'left'}:{...app.layoutFixedPdfText(state.info.text,state.metric||=app.regionEditor.measure(state.font,state.info.style),state.info.style.fontSize,state.info.style.lineHeight,state.frame.width,state.frame.height,{singleLine:!!state.frame.singleLine,baselineOffset:state.info.style.positionBaseline??state.info.base.baselineOffset}),
-          alignment:state.frame.alignment||'left',letterSpacing:state.info.style.letterSpacing||0,wordSpacing:state.info.style.wordSpacing||0};
+        const prefixText=state.info.style.choicePrefixText,paintInsetLeft=prefixText?(state.info.style.choicePrefixWidth||0):0;
+        const displayText=prefixText?state.info.text.replace(/^\s*[○◯◦●•]\s*/u,''):state.info.text;
+        state.layout=state.axis==='move'&&state.info.base.lines?{...state.info.base,alignment:state.info.boundarySourceFrame?'left':state.frame.alignment||'left'}:{...app.layoutFixedPdfText(displayText,state.metric||=app.regionEditor.measure(state.font,state.info.style),state.info.style.fontSize,state.info.style.lineHeight,state.frame.width-paintInsetLeft,state.frame.height,{singleLine:!!state.frame.singleLine,baselineOffset:state.info.style.positionBaseline??state.info.base.baselineOffset}),
+          width:state.frame.width,prefixText,paintInsetLeft,alignment:state.frame.alignment||'left',letterSpacing:state.info.style.letterSpacing||0,wordSpacing:state.info.style.wordSpacing||0};
       }
       overlay.dataset.incomplete=state.layout.incomplete?'1':'0';overlay.dataset.multiline=state.layout.lines.length>1?'1':'0';
+      visibleOutline.style.borderColor=state.layout.incomplete?'#ef4444':state.layout.lines.length>1?'#059669':'#2563eb';
       void renderPreview(state);
     };
     const stopDragPreview=state=>{
@@ -222,7 +258,8 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(handle.dataset.axis==='move'&&groupMove.start(event,current)){hide();return;}
       event.preventDefault();event.stopImmediatePropagation();
       if(app.smartMerge.running||app.jsonFileInput.dataset.importing)return;
-      const state={info:current,g:geometry(current),axis:handle.dataset.axis,x:event.clientX,y:event.clientY,frame:{...current.frame,...(handle.dataset.axis==='move'?{}:{singleLine:false,alignment:'left'})},pointer:event.pointerId,moved:false,phase:'drag'};drag=state;
+      const startG=geometry(current),startInfo={...current,presentation:capturePresentation(current,startG)};
+      const state={info:startInfo,g:startG,axis:handle.dataset.axis,x:event.clientX,y:event.clientY,frame:{...current.frame,...(handle.dataset.axis==='move'?{}:{singleLine:handle.dataset.axis==='x'?current.frame.singleLine:false,alignment:'left'})},pointer:event.pointerId,moved:false,phase:'drag'};drag=state;
       preview.hidden=erase.hidden=true;
       showEdge(state.axis);handle.setPointerCapture?.(event.pointerId);
           state.paperTask=preparePaper(state).then(ready=>{if(isActiveDrag(state)){state.paper=ready;scheduleDragDraw(state);}});
@@ -317,7 +354,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(app.regionEditor.selectedIds.length>1)await app.regionEditor.whenGeometrySettled(true);
         const infos=app.regionEditor.selectedIds.length>1?await app.regionEditor.resolveSelection():[await app.regionEditor.resolve(app.regionEditor.selected)];
         if(!infos.length||infos.some(info=>!info)||doc!==app.pdfDoc||epoch!==keyboardEpoch||signature!==selectionSignature()||!keyboardAllowed())return null;
-        const base={id,doc,epoch,signature,entries:infos.map(info=>({info,g:geometry(info)}))};keyboardBase=base;return base;
+        const base={id,doc,epoch,signature,entries:infos.map(info=>{const g=geometry(info);return {info:{...info,presentation:capturePresentation(info,g)},g};})};keyboardBase=base;return base;
       })().finally(()=>{if(keyboardLoad===own)keyboardLoad=null;});
       return own.promise;
     };
@@ -348,6 +385,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         if(info.id!==base.id){outline=keyboardExtraOutlines.get(info.id);if(!outline){outline=document.createElement('div');outline.className='region-keyboard-outline';keyboardExtraOutlines.set(info.id,outline);document.body.append(outline);}}
         info.element.dataset.regionKeyboardActive='1';keyboardSources.add(info.element);
         Object.assign(outline.style,{left:`${g.origin.x-g.m[2]*frameTopGap}px`,top:`${g.origin.y-g.m[3]*frameTopGap}px`,width:`${frame.width*info.scale}px`,height:`${frame.height*info.scale+frameTopGap+frameBottomGap(info)}px`,transform:`matrix(${g.m.slice(0,4).join(',')},0,0)`,borderColor:info.element.dataset.textOverflow==='1'?'#ef4444':info.element.dataset.regionLines==='1'?'#2563eb':'#059669'});
+        if(upright(g)){const r=presentationRect(info,frame,g);Object.assign(outline.style,{left:r.left+'px',top:r.top+'px',width:r.width+'px',height:r.height+'px',transform:'none'});}
         outline.hidden=false;
       }
       hide();

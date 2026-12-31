@@ -35,6 +35,7 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
     for(const {id,rect}of visible){
       let marker=markers.get(id);
       if(!marker){marker=document.createElement('div');marker.className='batch-review-highlight';markers.set(id,marker);highlights.append(marker);}
+      marker.dataset.source=report.pageNum===pending.sourcePage?'true':'false';
       for(const [key,value]of Object.entries({left:rect.left+'px',top:rect.top+'px',width:rect.width+'px',height:rect.height+'px'}))if(marker.style[key]!==value)marker.style[key]=value;
     }
   };
@@ -112,29 +113,31 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
   window.addEventListener('scroll',event=>{if(!event.target?.nodeType||!dialog.contains(event.target))schedulePaint();},true);
   window.addEventListener('resize',schedulePaint);
   app.eventBus?.on('textlayerrendered',schedulePaint);app.eventBus?.on('pagerendered',schedulePaint);
-  return Object.freeze({get open(){return dialog.open;},cancel:()=>finish(false),confirm({reports,count,groups=0,sourcePage,onApplyPage}){
+  return Object.freeze({get open(){return dialog.open;},get applying(){return !!pending?.applying;},cancel:()=>finish(false),confirm({reports,count,groups=0,sourcePage,sourceIds=[],ignoredPages=new Set(),onApplyPage}){
     finish(false);destinations=[];navigationIndex=-1;list.replaceChildren();clearHighlights();message.textContent='';
-    const affected=reports.filter(row=>row.ids.length);
+    reports=[...reports.filter(row=>row.pageNum!==sourcePage),...(Number.isInteger(sourcePage)?[{pageNum:sourcePage,ids:sourceIds,issues:[]}]:[])].sort((a,b)=>a.pageNum-b.pageNum);
+    const affected=reports.filter(row=>row.pageNum!==sourcePage&&row.ids.length);
     dialog.querySelector('[data-summary]').textContent=`找到 ${count} 个目标区域${groups?`（${groups} 个组合）`:''}，涉及 ${affected.length} 页。`;
     for(const report of reports){
-      if(report.pageNum===sourcePage)continue;
+      const isSource=report.pageNum===sourcePage;
       const details=document.createElement('div'),actionable=report.pageNum>0&&report.ids.length>0;
-      details.className='batch-review-row';
+      details.className='batch-review-row';details.dataset.page=String(report.pageNum);if(isSource)details.dataset.source='true';
       const summary=document.createElement(actionable?'button':'span');
       if(actionable){summary.type='button';summary.dataset.jumpPage='';}
-      summary.textContent=`第 ${report.pageNum} 页 · ${report.ids.length} 个目标区域`;
+      summary.textContent=isSource?`第 ${report.pageNum} 页 · 当前页（${report.ids.length} 个所选区域）`:`第 ${report.pageNum} 页 · ${report.ids.length} 个目标区域`;
       details.append(summary);
       if(actionable){
         destinations.push({report,details});
         details.addEventListener('click',event=>{
-          if(!event.target.closest('[data-apply-page]'))void locate(report,details);
+          if(!event.target.closest('[data-apply-page],[data-ignore-page]'))void locate(report,details);
         });
+        if(!isSource){
         const apply=document.createElement('button');apply.type='button';apply.textContent='应用此页';
         
         apply.dataset.applyPage='';
         apply.addEventListener('click',async()=>{
           const state=pending;
-          if(!state||state.applying||apply.disabled)return;
+          if(!state||state.applying||apply.disabled||ignoredPages.has(report.pageNum))return;
           state.applying=true;epoch++;
           const controls=[...dialog.querySelectorAll('button:not(:disabled):not([data-prev]):not([data-next]):not([data-confirm])')];
           controls.forEach(control=>control.disabled=true);
@@ -146,17 +149,31 @@ export const PDFBatchPreview=Object.freeze({create:app=>{
           if(details.dataset.applied!=='true'){
             state.count-=report.ids.length;details.dataset.applied='true';summary.textContent+=' · 已应用';
           }
-          controls.forEach(control=>control.disabled=false);
+          controls.forEach(control=>control.disabled=false);ignore.disabled=true;apply.disabled=true;
           schedulePaint();
           confirm.disabled=state.count===0;
           message.textContent=`第 ${report.pageNum} 页已应用，剩余 ${state.count} 个目标区域。`;
-        });details.append(apply);
+        });
+        const ignore=document.createElement('button');ignore.type='button';ignore.dataset.ignorePage='';
+        const updateIgnored=()=>{
+          const ignored=ignoredPages.has(report.pageNum);details.dataset.ignored=String(ignored);
+          ignore.textContent=ignored?'已忽略':'忽略';ignore.setAttribute('aria-pressed',String(ignored));apply.disabled=ignored||details.dataset.applied==='true';
+        };
+        ignore.addEventListener('click',()=>{
+          if(!pending||pending.applying||details.dataset.applied==='true')return;
+          if(ignoredPages.has(report.pageNum)){ignoredPages.delete(report.pageNum);pending.count+=report.ids.length;}
+          else{ignoredPages.add(report.pageNum);pending.count-=report.ids.length;}
+          updateIgnored();confirm.disabled=pending.count===0;
+          message.textContent=`${ignoredPages.has(report.pageNum)?'已忽略':'已重新加入'}第 ${report.pageNum} 页，剩余 ${pending.count} 个目标区域。`;
+        });
+        updateIgnored();details.append(ignore,apply);
+        }
       }
       list.append(details);
     }
     confirm.disabled=count===0;
     if(!count)message.textContent='没有剩余目标区域可应用。';
     dialog.show();
-    return new Promise((resolve,reject)=>{pending={resolve,reject,doc:app.pdfDoc,count};dialog.querySelector('[data-cancel]').focus();});
+    return new Promise((resolve,reject)=>{pending={resolve,reject,doc:app.pdfDoc,count,sourcePage};dialog.querySelector('[data-cancel]').focus();});
   }});
 }});

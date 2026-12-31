@@ -705,6 +705,9 @@ get getReplacementFontFamily(){return fontApi?.getReplacementFontFamily;},
 get applyPlainImportedText(){return layoutApi?.applyPlainImportedText;},
 get markTextOverflow(){return overflowApi?.mark;},
 get refreshTextBoundaries(){return boundariesApi.refresh;},
+get captureTextBoundaries(){return pageNum=>app.forEachPageDiv(pageNum,page=>boundariesApi.capture(page));},
+get freezeTextBoundaries(){return ()=>{boundariesApi.refresh();boundariesApi.freeze();};},
+get boundaryFrames(){return boundariesApi;},
 get applyImportedTexts(){return jsonApi?.applyImportedTexts;},
 get plainTextCovers(){return layoutApi?.plainTextCovers;},
 get removePlainTextCover(){return layoutApi?.removePlainTextCover;},
@@ -868,7 +871,7 @@ get toggleUnmergeMode() { return mergeApi?.toggleUnmergeMode; },
 get unmergeRecord() { return mergeApi?.unmergeRecord; },
 get findMergeAtClick() { return mergeApi?.findMergeAtClick; },
 get handleUnmergeClick() { return mergeApi?.handleUnmergeClick; }};
-const boundariesApi=PDFBoundaries.create(viewerDiv, scope);
+const boundariesApi=PDFBoundaries.create(viewerDiv, scope, {getLayout:element=>overflowApi?.getLayout(element),getScale:page=>app.getPageScale(page),getDocument:()=>app.pdfDoc,getRegionStyle:id=>app.regionEditor?.get(id),hasImported:()=>app.importedTexts.size>0||app.fontSettings?.allText,getSourceIds:id=>{const number=Number(/^p(\d+)/.exec(id)?.[1]);return (app.pageAnnotationTextCache?.get(number)?.rows.find(row=>row.id===id)?.sourceItems||[]).map(row=>`p${number}-${row.index}`);}});
 overflowApi=PDFOverflow.create(viewerDiv, scope);
 fontSettingsApi=PDFFontSettings.create(scope);
 contentApi=PDFContent.create(app);fontApi=PDFFonts.create(app);layoutApi=PDFLayout.create(app);exportApi=PDFExport.create(app);jsonApi=PDFJson.create(app);mergeApi=PDFMerge.create(app);

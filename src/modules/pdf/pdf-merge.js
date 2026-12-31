@@ -83,6 +83,12 @@ const fitMergedSpanText = el => {
       delete el.dataset.sourceAppearance;delete el.dataset.originalLines;delete el.dataset.replacementFlow;
       if (layout) el.textContent = layout.lines.join('\n');
       el.dataset.jsonLogicalText = record.mergedText;
+      // An overflow color change must not remove the original bottom gap.
+      // Keep the visible frame height when green text becomes a red ellipsis.
+      el.style.setProperty('--region-frame-bottom-gap',`${record.importFrameBottomGap??((record.originalLines?.length||1)>1?2:0)}px`);
+      if(record.importFrameDecoration&&!app.regionEditor.has(record.dataId)){
+        for(const [index,key]of ['left','top','width','height'].entries())el.style.setProperty('--original-frame-'+key,`${record.importFrameDecoration[index]*100}%`);
+      }else for(const key of ['left','top','width','height'])el.style.removeProperty('--original-frame-'+key);
       app.markTextOverflow(el, layout);
       Object.assign(el.style, {
         left: `${(layout?.x ?? record.leftPt) * scale}px`, top: `${(layout?.top ?? record.topPt) * scale}px`,
@@ -126,6 +132,8 @@ const updateUnmergeBtn = () => {
       app.mergeBtn.title=exported?exportHint:unmergeLocked?'已导入 JSON，不能合并':'合并模式';
       const smartButton=app.byId('smartMergeBtn');
       smartButton.disabled=exported||unmergeLocked||!!smartMerge?.running;
+      const processButton=app.byId('smartProcessBtn');
+      if(processButton)processButton.disabled=!app.pdfDoc||exported||!unmergeLocked||!!app.jsonFileInput.dataset.importing||!!app.regionEditor?.rangeRunning;
       smartButton.title=exported?exportHint:unmergeLocked?'已导入 JSON，不能智能合并':'智能合并';
       app.unmergeBtn.disabled = unmergeLocked || mergeRecords.length === 0;
       app.unmergeBtn.title = unmergeLocked ? '已导入 JSON，不能取消合并' : app.unmergeBtn.disabled ? '当前无合并区域' : '取消合并模式';
@@ -165,7 +173,7 @@ const addOriginalSourceCovers = (cover, layer, pageNum, indices) => {
       }
     };
 
-const hasOriginalMergeLines = record => record.originalLines?.length > 0 && record.mergedText === record._initialText && !app.regionEditor.has(record.dataId);
+const hasOriginalMergeLines = record => !app.fontSettings.allText && record.originalLines?.length > 0 && record.mergedText === record._initialText && !app.regionEditor.has(record.dataId);
 
 const getMergeDisplayText = record => hasOriginalMergeLines(record) ? record.originalLines.join('\n') : record.mergedText;
 
@@ -252,7 +260,7 @@ const restoreOriginalMergeLines = (span, record) => {
           top: `${record.topPt * app.getPageScale(record.pageNum)}px`
         });
       }
-      const unchanged = record.mergedText === record._initialText && !app.regionEditor.has(record.dataId);
+      const unchanged = !app.fontSettings.allText && record.mergedText === record._initialText && !app.regionEditor.has(record.dataId);
       if (record.auditRowFrame) span.dataset.auditRowFrame = '1';
       if (record.preserveSourceAppearance && unchanged) span.dataset.sourceAppearance = '1';
       else delete span.dataset.sourceAppearance;

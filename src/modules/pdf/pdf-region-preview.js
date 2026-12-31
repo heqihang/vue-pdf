@@ -21,7 +21,7 @@ export const PDFRegionPreview = Object.freeze({create: async (app, info) => {
       if (fonts) for (const [key] of fonts.entries()) fonts.delete(key);
       const operators = [], append = page.pushOperators;
       page.pushOperators = (...items) => operators.push(...items);
-      try { app.drawPdfVectorLines(page, font, layout, 0, height, {x:0, y:0, width, height}, info.color); }
+      try { app.drawPdfVectorLines(page, font, layout, layout.paintInsetLeft||0, height, {x:layout.paintInsetLeft||0, y:0, width:width-(layout.paintInsetLeft||0), height}, info.color); }
       finally { page.pushOperators = append; }
       const next = doc.context.register(doc.context.flateStream(operators.map(String).join('\n') + '\n'));
       page.node.set(PDFLib.PDFName.of('Contents'), doc.context.obj([next]));

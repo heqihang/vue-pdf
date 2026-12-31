@@ -116,14 +116,24 @@ const subsetOriginalFont = (data, text) => {
   outlines.forEach((bytes,id)=>{view.setUint32(id*4,at);glyf.set(bytes,at);at+=(bytes.length+3)&~3;});view.setUint32(font.count*4,at);font.tables.set(0x676c7966,glyf);font.tables.set(0x6c6f6361,loca);const head=font.tables.get(0x68656164).slice();new DataView(head.buffer).setInt16(50,1);font.tables.set(0x68656164,head);return rebuildTrueTypeFont(font.tables);
 };
 
+// Browser FontFace names can be empty or aliased. Cache PDF programs by
+// the actual font bytes, so unrelated embedded subsets never share glyphs.
+const originalFontProgramIds = new WeakMap();
+let originalFontProgramSerial = 0;
+const getFontProgramId = data => {
+  if(!originalFontProgramIds.has(data))originalFontProgramIds.set(data,++originalFontProgramSerial);
+  return originalFontProgramIds.get(data);
+};
+
 const getPreparedOriginalVectorFont = (doc, cache, name, text) => {
   const prepared = findPreparedOriginalFont(name, text);
   if (!prepared?.data || !fontCoversText(prepared, text)) return null;
-  const chars = [...new Set([...String(text).replace(/\n/g, '')])], key = `prepared-original:${prepared.loadedName}:${chars.join('')}`;if (cache.has(key)) return cache.get(key);
+  const programId=getFontProgramId(prepared.data);
+  const chars = [...new Set([...String(text).replace(/\n/g, '')])], key = `prepared-original:${programId}:${JSON.stringify(chars)}`;if (cache.has(key)) return cache.get(key);
   let metrics;try { metrics = readTrueTypeFont(prepared.data); } catch { return null; }
   const { PDFName, PDFHexString } = PDFLib, ctx = doc.context, units = metrics.units, hhea = new DataView(metrics.tables.get(0x68686561).buffer), head = new DataView(metrics.tables.get(0x68656164).buffer);
   const ascent = hhea.getInt16(4) * 1000 / units, descent = hhea.getInt16(6) * 1000 / units, codes = new Map(chars.map((char, i) => [char, i + 1]));
-  const programKey = `original-program:${prepared.loadedName}`;let program = cache.get(programKey);if (!program) { const data=subsetOriginalFont(prepared.data,(replacementSubsetCorpus?.text??[...app.importedTexts.values()].join(''))+text);program = ctx.register(ctx.flateStream(data, { Length1: data.length }));cache.set(programKey, program); }
+  const programKey = `original-program:${programId}`;let program = cache.get(programKey);if (!program) { const data=subsetOriginalFont(prepared.data,(replacementSubsetCorpus?.text??[...app.importedTexts.values()].join(''))+text);program = ctx.register(ctx.flateStream(data, { Length1: data.length }));cache.set(programKey, program); }
   const baseName = String(prepared.postScriptName || name).replace(/^[A-Z]{6}\+/, '').replace(/\s/g, ''), gidMap = new Uint8Array((chars.length + 1) * 2), gids = new DataView(gidMap.buffer);
   chars.forEach((char, i) => gids.setUint16((i + 1) * 2, metrics.glyph(char.codePointAt(0))));
   const descriptor = ctx.register(ctx.obj({ Type:'FontDescriptor', FontName:baseName, Flags:4, FontBBox:[36,38,40,42].map(at=>head.getInt16(at)*1000/units), ItalicAngle:0, Ascent:ascent, Descent:descent, CapHeight:ascent, StemV:80, FontFile2:program }));
@@ -136,15 +146,18 @@ const getPreparedOriginalVectorFont = (doc, cache, name, text) => {
   // Use outline bounds for this text, rather than the font-wide line box.
   // A font's global ascender includes glyphs absent from the replacement.
   font.inkBoundsAtSize = (value, size) => {
-    let ascent = 0, descent = 0;
+    let ascent = 0, descent = 0, left = Infinity, right = -Infinity, advance = 0;
     for (const character of value) {
       const bytes = metrics.bytes(metrics.glyph(character.codePointAt(0)));
-      if (bytes.length < 10) continue;
+      if (bytes.length < 10) { advance += metrics.width(metrics.glyph(character.codePointAt(0))) * size / units; continue; }
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      left = Math.min(left, advance + view.getInt16(2) * size / units);
+      right = Math.max(right, advance + view.getInt16(6) * size / units);
+      advance += metrics.width(metrics.glyph(character.codePointAt(0))) * size / units;
       ascent = Math.max(ascent, view.getInt16(8) * size / units);
       descent = Math.max(descent, -view.getInt16(4) * size / units);
     }
-    return {ascent, descent};
+    return {ascent, descent, left:Number.isFinite(left)?left:0, right:Number.isFinite(right)?right:0};
   };
   cache.set(key,font);return font;
 };
@@ -911,13 +924,32 @@ const getOriginalPdfMixedFont = (doc, page, cache, originalName, text, primaryFo
 const replacementPolicyFonts = new Map();
 const isReplacementHan = character => /\p{Script=Han}/u.test(character);
 // 选择器只决定目标字库，不参与原 PDF 字体解码；缺字按同类常规字库回退。
+let timesCandidateCache=null;
+const getTimesCandidates=()=>{
+  const signature=importedFontFaces.size;
+  if(timesCandidateCache?.doc===app.pdfDoc&&timesCandidateCache.signature===signature)return timesCandidateCache.fonts;
+  const seen=new Set(),ascii=Array.from({length:95},(_,i)=>String.fromCharCode(32+i));
+  const candidates=[...importedFontFaces.values()].filter(font=>{
+    const name=font.name||'';
+    if(seen.has(name)||!font.data||!/timesnewroman/i.test([name,...(font.aliases||[])].join('').replace(/[^a-z]/gi,'')))return false;
+    seen.add(name);return !/bold|italic|oblique/i.test(name);
+  });
+  const missing=new Set(ascii),fonts=[];
+  while(missing.size&&fonts.length<8){
+    const ranked=candidates.filter(f=>!fonts.includes(f)).map(font=>({font,chars:[...missing].filter(c=>fontCoversText(font,c))})).sort((a,b)=>b.chars.length-a.chars.length);
+    if(!ranked[0]?.chars.length)break;
+    fonts.push(ranked[0].font);for(const c of ranked[0].chars)missing.delete(c);
+  }
+  timesCandidateCache={doc:app.pdfDoc,signature,fonts};return fonts;
+};
 const getPolicyCandidates = category => {
       const get=role=>replacementPolicyFonts.get(role),automatic=name=>automaticFontFaces.get(name);
       const key=app.fontSettings?.[category]||(category==='chinese'?'simsun':'nsimsun');
       const fonts={
         simsun:category==='chinese'?[get('song'),get('songFallback')]:[get('simsunLatin'),get('newSongFallback'),automatic('DejaVuSerif')],
         nsimsun:category==='chinese'?[get('song'),get('songFallback')]:[get('nsimsun'),get('newSongFallback'),automatic('DejaVuSerif')],
-        'sans-serif':[automatic('DejaVuSans'),get('simhei')]
+        'sans-serif':[automatic('DejaVuSans'),get('simhei')],
+        'times-new-roman':[...getTimesCandidates(),automatic('LiberationSerif-TimesFallback')]
       };
       return [...new Set([...(fonts[key]||fonts.simsun),get('arabicFallback'),automatic('DejaVuSans'),get('songFallback'),get('newSongFallback')].filter(Boolean))];
     };
@@ -951,7 +983,7 @@ const getPolicyUnicodeRanges=()=>{
 const policyCssName=(category,font)=>`pdf-policy-${category}-${font.name.replace(/[^a-z0-9-]/gi,'-')}`;
 const getPolicyCssFamily=()=>{
       const families=['chinese','other'].flatMap(category=>getPolicyCandidates(category).map(font=>`"${policyCssName(category,font)}"`));
-      return [...families,'serif'].join(',');
+      return [...(app.fontSettings?.other==='times-new-roman'?['"Times New Roman"']:[]),...families,'serif'].join(',');
     };
 const preparePolicyCssFaces=async()=>{
       const ranges=getPolicyUnicodeRanges();
@@ -1010,9 +1042,14 @@ const getReplacementPolicyVectorFont = async (doc,cache,text,weight,style) => {
         encodeText:value=>{runs(value);return PDFLib.PDFHexString.of('');},
         widthOfTextAtSize:(value,size)=>runs(value).reduce((sum,run)=>sum+run.font.widthOfTextAtSize(run.text,size),0),
         inkBoundsAtSize:(value,size)=>{
-          const bounds=runs(value.replace(/\n/g,'')).map(run=>run.font.inkBoundsAtSize(run.text,size));
-          const stroke=0;
-          return {ascent:Math.max(0,...bounds.map(box=>box.ascent))+stroke,descent:Math.max(0,...bounds.map(box=>box.descent))+stroke};
+          let advance=0,left=Infinity,right=-Infinity,ascent=0,descent=0;
+          for(const run of runs(value.replace(/\n/g,''))){
+            const box=run.font.inkBoundsAtSize(run.text,size);
+            if(box.ascent+box.descent>0){left=Math.min(left,advance+box.left);right=Math.max(right,advance+box.right);}
+            ascent=Math.max(ascent,box.ascent);descent=Math.max(descent,box.descent);
+            advance+=run.font.widthOfTextAtSize(run.text,size);
+          }
+          return {ascent,descent,left:Number.isFinite(left)?left:0,right:Number.isFinite(right)?right:0};
         },
         heightAtSize:(size,options={})=>size*(ascent+(options.descender===false?0:descent))};
     };

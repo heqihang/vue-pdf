@@ -222,6 +222,7 @@ const hideImportLoading=()=>{
     };
 
 const applyImportedTexts = (pageNum,options={}) => {
+      app.captureTextBoundaries?.(pageNum);
       app.beginImportedPreviewUpdate(pageNum);
       let changed = 0;
       // 先建立元素到记录的索引，避免每个文本元素再次线性扫描全部合并记录。
@@ -265,11 +266,11 @@ const applyImportedTexts = (pageNum,options={}) => {
               rec.originalFontName ||= app.getLoadedPdfFont(rec.pageNum, rec.fontName)?.name || '';
               const sourceText = rec._initialText == null ? rec.mergedText : rec._initialText;
               const previousImportedFontFamily = rec.importedFontFamily || '';
-              rec.importedFontFamily = newText === sourceText && !app.regionEditor.has(rec.dataId) ? '' : app.getReplacementFontFamily(newText, rec.fontFamily, rec.originalFontName, app.getLoadedPdfFont(rec.pageNum, rec.fontName),rec.fontWeight);
+              rec.importedFontFamily = newText === sourceText && !app.regionEditor.has(rec.dataId) && !app.fontSettings.allText ? '' : app.getReplacementFontFamily(newText, rec.fontFamily, rec.originalFontName, app.getLoadedPdfFont(rec.pageNum, rec.fontName),rec.fontWeight);
               if (rec.replacementCompact) rec.importedFontFamily = rec.replacementCompact.family;
               el.style.fontFamily = rec.importedFontFamily || rec.fontFamily;
               el.style.fontWeight = '400';
-              el.style.fontStyle = newText === sourceText && !app.regionEditor.has(rec.dataId) ? rec.fontStyle || 'normal' : 'normal';
+              el.style.fontStyle = newText === sourceText && !app.regionEditor.has(rec.dataId) && !app.fontSettings.allText ? rec.fontStyle || 'normal' : 'normal';
               const naturalLatin = newText !== sourceText && (newText.match(/[A-Za-z]/g) || []).length > (newText.match(/[\u3400-\u9fff]/g) || []).length;
               el.style.letterSpacing = naturalLatin ? '0px' : '';el.style.wordSpacing = naturalLatin ? '0px' : '';el.style.fontKerning = naturalLatin ? 'none' : '';el.style.fontVariantLigatures = naturalLatin ? 'none' : '';
               el.style.color = rec.fontColor;
@@ -337,6 +338,19 @@ app.jsonFileInput.addEventListener('change', async e => {
         return;
       }
       if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
+      // Read visible borders while the old editing state is still active.
+      // The importing flag can temporarily change their CSS decoration.
+      app.freezeTextBoundaries?.();
+      const originalMergedFrames=new Map(app.mergeRecords.map(record=>{
+        const span=record.mergedSpan,css=span?.isConnected?getComputedStyle(span):null;
+        const gap=css?.getPropertyValue('--region-frame-bottom-gap').trim();
+        const bottomGap=gap?parseFloat(gap):(record.originalLines?.length||1)>1?2:0;
+        const frame=css?getComputedStyle(span,'::after'):null,w=parseFloat(css?.width),h=parseFloat(css?.height);
+        const values=frame?[frame.left,frame.top,frame.width,frame.height].map(parseFloat):[];
+        const decoration=w>0&&h>0&&frame.content!=='none'&&values.every(Number.isFinite)
+          ?values.map((v,i)=>(v-(i===3?bottomGap:0))/(i%2?h:w)):undefined;
+        return [record.dataId,{bottomGap,decoration}];
+      }));
       let finishHistory=null;
       const reader=new FileReader();activeImportReader=reader;
       app.jsonFileInput.dataset.importing = String(sequence);
@@ -409,13 +423,16 @@ app.jsonFileInput.addEventListener('change', async e => {
             else {if(!(await getPageAnnotationTexts(number)).some(item=>item.id===row.id))throw new Error('JSON 的链接文字 ID 与当前 PDF 不匹配，未修改正文和大纲。');recognized++;}
           }
           if(!recognized)throw new Error('JSON 中没有与当前正文或合并区域匹配的 ID，未修改正文和大纲。');
-          // 确认前不写入文本映射、不修改合并状态，也不开始或清空历史队列。
-          hideImportLoading();
-          const selection=await app.fontSettings.choose();
+          const selection=app.fontSettings.automatic();
           if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
-          if(!selection){app.setStatus('已取消 JSON 导入，页面内容和字体保持不变。');return;}
-          showImportLoading();
           finishHistory=app.sessionApi?.begin('导入 JSON');
+          // Snapshot the original border gap before changing text/overflow color.
+          // Offscreen merged frames use the same source-line rule as their view.
+          for(const record of app.mergeRecords){
+            const frame=originalMergedFrames.get(record.dataId);
+            record.importFrameBottomGap??=frame?.bottomGap??((record.originalLines?.length||1)>1?2:0);
+            record.importFrameDecoration??=frame?.decoration;
+          }
           app.mergeApi.mergeSelecting=false;
           app.mergeApi.mergeSelectRect?.remove();
           app.mergeApi.mergeSelectRect=null;
@@ -429,6 +446,14 @@ app.jsonFileInput.addEventListener('change', async e => {
             }
           }
 
+          // 字体覆盖全文；JSON 未包含或未改动的文字也建立固定布局，
+          // 不改变正文内容。逐页让出主线程，支持较大的 PDF。
+          for(let number=1;number<=sourceDoc.numPages;number++){
+            if(app.pdfDoc!==sourceDoc||sequence!==jsonImportSequence)return;
+            for(const row of await buildJsonSegmentsForPage(number))
+              if(!importedTexts.has(row.id))importedTexts.set(row.id,row.text);
+            if(number%8===0){app.setStatus(`📥 正在统一字体：${number} / ${sourceDoc.numPages} 页…`);await app.yieldPdfUi();}
+          }
           // 智能合并后 DOM 中仅剩未被吸收的 span。先恢复这些 span 对应的
           // PDF 原始 ID，再应用 JSON，保证 p1-18 等编号不会因合并而漂移。
           await reconcileRenderedSourceDataIds();
@@ -453,7 +478,7 @@ app.jsonFileInput.addEventListener('change', async e => {
           committed=true;
           let previewError=null;
           try{await app.refreshImportedPageBackgrounds();await app.sessionApi.waitForPage();}catch(error){previewError=error;console.warn('PDF预览未更新，JSON替换结果已保留:',error);}
-          if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.setStatus(`📥 已导入 JSON · 更新 ${count} 处文本${outlineCount ? ` · 更新 ${outlineCount} 条大纲` : ''}${app.fontSettings.enabled?' · 字体仅应用于修改区域':''}${previewError?'（PDF预览未完成）':''}`);
+          if(app.pdfDoc===sourceDoc&&sequence===jsonImportSequence)app.setStatus(`📥 已导入 JSON · 更新 ${count} 处文本${outlineCount ? ` · 更新 ${outlineCount} 条大纲` : ''}${app.fontSettings.enabled?' · 全文字体 Times New Roman':''}${previewError?'（PDF预览未完成）':''}`);
         } catch (err) {
           if (app.pdfDoc === sourceDoc && sequence === jsonImportSequence) {
             if(mutated){
@@ -511,6 +536,7 @@ const assignPageElementIds = (pageDiv, pageNum) => {
       const elements = [...pageDiv.querySelectorAll('*')];
       const usedIds = new Set([pageDiv.getAttribute('data-id'), ...elements.map(el => el.getAttribute('data-id')).filter(Boolean)]);
       for (const el of elements) {
+        if(el.closest('[data-region-text-content]')||el.parentElement?.closest('.is-json-replaced[data-fixed-replacement-frame]'))continue;
         if (el.getAttribute('data-id') || el.classList.contains('merge-selection-fragment')) continue;
         const annotationId = el.getAttribute('data-annotation-id');
         const tag = el.tagName.toLowerCase();
@@ -524,7 +550,7 @@ const assignPageElementIds = (pageDiv, pageNum) => {
       }
     };
 
-const isPlainContentElement = el => !el.classList.contains('merge-selection-fragment') && !el.classList.contains('endOfContent') && !el.classList.contains('edit-cover') && !el.classList.contains('merge-select-rect') && !el.classList.contains('element-json-replacement') && !el.children.length;
+const isPlainContentElement = el => !el.classList.contains('merge-selection-fragment') && !el.classList.contains('endOfContent') && !el.classList.contains('edit-cover') && !el.classList.contains('merge-select-rect') && !el.classList.contains('element-json-replacement') && !el.closest('[data-region-text-content]') && !el.parentElement?.closest('.is-json-replaced[data-fixed-replacement-frame]') && (!el.children.length || el.matches('.is-json-replaced[data-fixed-replacement-frame]'));
 
 const getPageAnnotationTexts = async pageNum => {
       if (pageAnnotationTextCache.has(pageNum)) return pageAnnotationTextCache.get(pageNum).promise;
@@ -633,25 +659,30 @@ const fitAnnotationLinkToText = (section, pageDiv, row, label) => {
       if(!anchor)return;
       const spans=label?[label]:row.sourceItems.map(({index})=>
         pageDiv.querySelector(`.textLayer [data-source-index="${index}"]:not([data-element-alias-hidden])`)).filter(Boolean);
+      const scale=app.getPageScale(Number(pageDiv.dataset.pageNumber));
       const boxes=spans.flatMap(span=>{
-        const range=document.createRange();
-        range.selectNodeContents(span);
-        const bounds=PDFRegionHit.rect(span,window.getComputedStyle(span));
-        return [...range.getClientRects()].map(rect=>({
-          left:Math.max(rect.left,bounds.left),right:Math.min(rect.right,bounds.right),
-          top:Math.max(rect.top,bounds.top),bottom:Math.min(rect.bottom,bounds.bottom)
-        })).filter(rect=>rect.right>rect.left&&rect.bottom>rect.top);
+        const layout=app.overflowApi.getLayout(span),raw=span.getBoundingClientRect();
+        if(layout?.lineInk?.length&&Number.isFinite(layout.baselineOffset)){
+          const inset=layout.paintInsetLeft||0;
+          return layout.lineInk.map((ink,index)=>{
+            const shift=layout.alignment==='center'?(layout.width-inset-ink.advance)/2:layout.alignment==='right'?layout.width-inset-ink.advance:0;
+            return {left:raw.left+Math.max(0,inset+shift+(ink.left||0))*scale,right:raw.left+Math.min(layout.width,inset+shift+(ink.right??ink.advance))*scale,
+              top:raw.top+(layout.baselineOffset+index*layout.lineHeight-ink.ascent)*scale,bottom:raw.top+(layout.baselineOffset+index*layout.lineHeight+ink.descent)*scale};
+          }).filter(box=>Object.values(box).every(Number.isFinite)&&box.right>box.left&&box.bottom>box.top);
+        }
+        const range=document.createRange();range.selectNodeContents(span);
+        return [...range.getClientRects()].filter(rect=>rect.width>0&&rect.height>0);
       });
       section.style.pointerEvents='none';
-      Object.assign(anchor.style,{pointerEvents:'none',cursor:'default',inset:'0',width:'100%',height:'100%'});
       anchor.querySelectorAll('[data-link-hit]').forEach(hit=>hit.remove());
-      const origin=section.getBoundingClientRect();
+      Object.assign(anchor.style,{pointerEvents:'none',cursor:'default',inset:'auto'});
+      if(!boxes.length){Object.assign(anchor.style,{width:'0px',height:'0px'});return;}
+      const origin=section.getBoundingClientRect(),left=Math.min(...boxes.map(box=>box.left)),top=Math.min(...boxes.map(box=>box.top));
+      const right=Math.max(...boxes.map(box=>box.right)),bottom=Math.max(...boxes.map(box=>box.bottom));
+      Object.assign(anchor.style,{left:`${left-origin.left}px`,top:`${top-origin.top}px`,width:`${right-left}px`,height:`${bottom-top}px`});
       for(const box of boxes){
-        const hit=document.createElement('span');
-        hit.dataset.linkHit='1';
-        Object.assign(hit.style,{position:'absolute',pointerEvents:'auto',cursor:'pointer',
-          left:`${box.left-origin.left}px`,top:`${box.top-origin.top}px`,
-          width:`${box.right-box.left}px`,height:`${box.bottom-box.top}px`});
+        const hit=document.createElement('span');hit.dataset.linkHit='1';
+        Object.assign(hit.style,{position:'absolute',pointerEvents:'auto',cursor:'pointer',left:`${box.left-left}px`,top:`${box.top-top}px`,width:`${box.right-box.left}px`,height:`${box.bottom-box.top}px`});
         anchor.appendChild(hit);
       }
     };
@@ -673,7 +704,7 @@ const applyAnnotationImportedTexts = pageNum => {
           if(directoryGeometry)section.dataset.dynamicTextLink='1';else delete section.dataset.dynamicTextLink;
           const newText = getAnnotationImportedText(row);
           let label = section.querySelector('.element-json-replacement');
-          if (newText === row.text || getAnnotationTextOwner(row)) {
+          if (!app.regionEditor.has(row.id)&&(newText === row.text && (!app.fontSettings.allText || !app.plainReplacementLayoutCache.get(number)?.layouts.has(row.id)) || getAnnotationTextOwner(row))) {
             label?.remove();
             fitAnnotationLinkToText(section,pageDiv,row,null);
             continue;

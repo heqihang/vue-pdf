@@ -35,6 +35,7 @@ watch(() => props.open, async open => {
                 <tr><td>鼠标左键拖动</td><td>框选同页多个区域；拖动任一已选区域的移动图标可整体移动，右键可批量应用；Esc取消框选或未提交的拖动</td></tr>
                 <tr><td><kbd>Ctrl</kbd> + 单击</td><td>多选或取消选中同页区域；右键可应用到相同组合</td></tr>
                 <tr><td><kbd>空格</kbd></td><td>选中当前页第一个框</td></tr>
+                <tr><td><kbd>Shift</kbd> + <kbd>空格</kbd></td><td>从第 1 页开始，定位并选中整份 PDF 的第一个红框，无需预先选中区域</td></tr>
                 <tr><td><kbd>Tab</kbd></td><td>选中下一个框，可跨页</td></tr>
                 <tr><td><kbd>Shift</kbd> + <kbd>Tab</kbd></td><td>选中上一个框，可跨页</td></tr>
                 <tr><td><kbd>[</kbd></td><td>选中红框后，跳到上一个红框，可跨页</td></tr>

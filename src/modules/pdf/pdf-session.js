@@ -2,7 +2,7 @@
 /** 保存独立的编辑工程：原 PDF 二进制 + 可恢复的数据模型，不保存 DOM 或栅格截图。 */
 
   const magic='PDFMERGE',maxPdf=100*1024*1024,maxMetadata=32*1024*1024;
-  const recordKeys=['pageNum','spanIndices','sourceIndices','dataId','mergedText','_initialText','originalLines','preserveSourceAppearance','auditRowFrame','textAlign','leftPt','topPt','widthPt','heightPt','fontSizePt','cssFontSize','fontFamily','importedFontFamily','fontWeight','fontName','originalFontName','fontColor','lineHeightPt','scaleX','fitScale','isEdited','savedSpans','absorbedMergeRecords'];
+  const recordKeys=['pageNum','spanIndices','sourceIndices','dataId','mergedText','_initialText','originalLines','preserveSourceAppearance','auditRowFrame','textAlign','leftPt','topPt','widthPt','heightPt','fontSizePt','cssFontSize','fontFamily','importedFontFamily','fontWeight','fontName','originalFontName','fontColor','lineHeightPt','scaleX','fitScale','isEdited','savedSpans','absorbedMergeRecords','importFrameBottomGap','importFrameDecoration'];
   const copyRecord=record=>Object.fromEntries(recordKeys.filter(key=>record[key]!==undefined).map(key=>[key,key==='absorbedMergeRecords'?record[key].map(copyRecord):record[key]]));
   const fail=()=>{throw new Error('保存文件内容无效或已损坏，请选择“保存页面”下载的文件。');};
   const validId=(id,pages)=>typeof id==='string'&&/^p\d+-[\w-]+$/.test(id)&&+id.match(/^p(\d+)/)[1]>0&&+id.match(/^p(\d+)/)[1]<=pages;
@@ -17,6 +17,8 @@
         seen.add(record.dataId);
         for(const key of ['leftPt','topPt','widthPt','heightPt','fontSizePt','lineHeightPt'])if(!Number.isFinite(record[key])||Math.abs(record[key])>1e7)fail();
         if(record.widthPt<=0||record.heightPt<=0||record.fontSizePt<=0||record.lineHeightPt<=0)fail();
+        if(record.importFrameBottomGap!==undefined&&(!Number.isFinite(record.importFrameBottomGap)||record.importFrameBottomGap<0||record.importFrameBottomGap>16))fail();
+        if(record.importFrameDecoration!==undefined&&(!Array.isArray(record.importFrameDecoration)||record.importFrameDecoration.length!==4||record.importFrameDecoration.some(value=>!Number.isFinite(value)||Math.abs(value)>1e6)))fail();
         for(const key of ['scaleX','fitScale','cssFontSize'])if(record[key]!==undefined&&(!Number.isFinite(record[key])||record[key]<=0))fail();
         for(const key of ['fontFamily','importedFontFamily','fontWeight','fontName','originalFontName','fontColor','textAlign','_initialText'])if(record[key]!==undefined&&typeof record[key]!=='string')fail();
         for(const key of ['spanIndices','sourceIndices'])for(const index of array(record[key]||[]))if(!Number.isInteger(index)||index<(key==='spanIndices'?0:1))fail();
@@ -35,6 +37,7 @@
         ids.add(pair[0]);
       }
     }
+    if(state.boundaryFrames!==undefined)pairs(state.boundaryFrames,value=>value&&typeof value.key==='string'&&value.key.length<65536&&Array.isArray(value.frame)&&value.frame.length===4&&value.frame.every(n=>Number.isFinite(n)&&Math.abs(n)<100)&&value.frame[2]>0&&value.frame[3]>0);
     if(!state.regions)fail();
     pairs(state.regions.overrides,value=>{
       if(!value||typeof value!=='object')return false;
@@ -44,7 +47,7 @@
       return !(frame.width!==undefined&&frame.width<=0||frame.height!==undefined&&frame.height<=0);
     });
     for(const id of array(state.regions.edited))if(!validId(id,state.pageCount))fail();
-    if(!state.fonts||!['simsun','nsimsun','sans-serif'].includes(state.fonts.chinese)||!['simsun','nsimsun','sans-serif'].includes(state.fonts.other))fail();
+    if(!state.fonts||!['simsun','nsimsun','sans-serif','times-new-roman'].includes(state.fonts.chinese)||!['simsun','nsimsun','sans-serif','times-new-roman'].includes(state.fonts.other))fail();
     if(typeof state.locked!=='boolean'||!Number.isInteger(state.page)||state.page<1||state.page>state.pageCount||!Number.isFinite(state.zoom)||state.zoom<25||state.zoom>500)fail();
     return state;
   };
@@ -159,7 +162,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       if(!app.pdfDoc||!app.pdfBuffer)throw new Error('请先上传 PDF 文件。');
       const page=app.pdfViewer.currentPageNumber||1,rect=app.getPageDiv(page)?.getBoundingClientRect(),container=app.viewerContainer.getBoundingClientRect();
       const state={format:'pdf-merge-session',savedAt:new Date().toISOString(),fileName:app.currentFileName,pageCount:app.pdfDoc.numPages,
-        merges:app.mergeRecords.map(copyRecord),texts:[...app.importedTexts],regions:app.regionEditor.snapshot(),fonts:app.fontSettings.snapshot(),locked:app.mergeApi.unmergeLocked,
+        boundaryFrames:app.boundaryFrames.snapshot(),merges:app.mergeRecords.map(copyRecord),texts:[...app.importedTexts],regions:app.regionEditor.snapshot(),fonts:app.fontSettings.snapshot(),locked:app.mergeApi.unmergeLocked,
         page,zoom:app.currentZoom,scroll:rect?{x:(container.left-rect.left)/(rect.width||1),y:(container.top-rect.top)/(rect.height||1)}:null,
         boundaries:app.viewerContainer.classList.contains('show-span-boundaries'),mergeMode:app.mergeMode,unmergeMode:app.unmergeMode};
       if(clone)state.outlineTexts=app.outline.snapshotTranslations();
@@ -228,13 +231,18 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       app.mergeRecords=state.merges.map(copyRecord);app.mergeRecordSerial=0;
       // 被吸收的旧合并也保留编号，后续取消合并再合并不会出现重复 ID。
       const serial=records=>{for(const record of records){app.mergeRecordSerial=Math.max(app.mergeRecordSerial,Number(/-m(\d+)$/.exec(record.dataId)?.[1])||0);serial(record.absorbedMergeRecords||[]);}};serial(app.mergeRecords);
-      app.importedTexts=new Map(state.texts);app.fontSettings.restore(state.fonts);app.regionEditor.restore(state.regions);
+      app.importedTexts=new Map(state.texts);app.fontSettings.restore(state.fonts);app.regionEditor.restore(state.regions);app.boundaryFrames.restore(state.boundaryFrames);
       app.mergeApi.unmergeLocked=state.locked;app.applyZoom(state.zoom);
       await rebindFonts(app.mergeRecords);
       const edited=app.importedTexts.size||app.regionEditor.size;
       if(edited){app.invalidateImportedBackground();await app.prepareImportedReplacementLayouts();}
       app.refreshMergeCovers();app.assignContentDataIds();
-      if(edited){app.applyImportedTexts();await app.refreshImportedPageBackgrounds();}
+      if(edited){
+        // A full-document font change needs only the current page painted now.
+        // Remaining pages already carry their font state and refresh on demand.
+        app.applyImportedTexts(undefined,{deferBackground:!!app.fontSettings.allText});
+        await app.refreshImportedPageBackgrounds(app.fontSettings.allText?(firstPage?1:state.page):undefined,{layoutsPrepared:!!app.fontSettings.allText});
+      }
       app.regionEditor.refresh();app.overflowApi.scan();app.updateUnmergeBtn();app.updateImportJsonBtn();
       app.setSpanBoundariesVisible(showBoundaries);
       if(!state.locked&&state.mergeMode)app.toggleMergeMode();
@@ -254,6 +262,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       &&JSON.stringify(state.fonts)===JSON.stringify(app.fontSettings.snapshot());
     const restoreInPlace=async state=>{
       const current=app.mergeRecords,doc=app.pdfDoc;
+      app.boundaryFrames.restore(state.boundaryFrames);
       const mergesChanged=JSON.stringify(current.map(copyRecord))!==JSON.stringify(state.merges);
       const oldRegions=app.regionEditor.snapshot(),pages=new Set();
       const before=new Map(oldRegions.overrides),after=new Map(state.regions.overrides);
@@ -288,7 +297,17 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
         const serial=rows=>{for(const row of rows){app.mergeRecordSerial=Math.max(app.mergeRecordSerial,Number(/-m(\d+)$/.exec(row.dataId)?.[1])||0);serial(row.absorbedMergeRecords||[]);}};
         serial(app.mergeRecords);
       }
-      app.regionResize.reset();app.regionEditor.restore(state.regions);
+      app.regionResize.reset();
+      for(const pageNum of pages){
+        await app.pageTextLayerRefreshTasks.get(pageNum);
+        const page=app.getPageDiv(pageNum);
+        for(const el of page?.querySelectorAll('[data-id]')||[]){
+          for(const key of ['left','top','width','height'])el.style.removeProperty('--original-frame-'+key);
+          for(const key of ['left','right','top','bottom'])el.style.removeProperty('--glyph-frame-'+key);
+          app.overflowApi.mark(el,null);
+        }
+      }
+      app.regionEditor.restore(state.regions);
       const edited=app.importedTexts.size||app.regionEditor.size||oldRegions.overrides.length;
       for(const pageNum of pages){
         if(doc!==app.pdfDoc)throw new Error('PDF 已切换');
@@ -357,6 +376,7 @@ const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, 
       const from=undo?past:future,to=undo?future:past,entry=from.at(-1);
       if(busy||!entry||!app.pdfDoc)return false;
       sealGeometry();
+      app.regionResize.reset();
       return run(async()=>{
         if(entry.geometry){
           const previous=entry.geometry.map(change=>({id:change.id,snapshot:app.regionEditor.geometrySnapshot(change.id)}));

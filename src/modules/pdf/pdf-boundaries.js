@@ -1,7 +1,7 @@
 
 /** 蓝色边界仅标记非空、未合并的文字 span；不改变原文本和合并记录。 */
 
-  export const PDFBoundaries =Object.freeze({create:(root, scope)=>{
+  export const PDFBoundaries =Object.freeze({create:(root, scope, options={})=>{
     const { document, window, setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame, cancelAnimationFrame, MutationObserver } = scope;
     const dirty=new Set();let timer=null,all=false;
     const eligible=span=>!!span.closest('.page')&&!!span.textContent.replace(/[\s\u200B-\u200D\u2060\uFEFF]/gu,'')
@@ -308,7 +308,241 @@
         layer.append(box);
       }
     };
-    const scan=(scope=root)=>{
+    // One screen-pixel of empty space between visible ink and the inner stroke.
+    // Sibling decorations cannot change padding, baselines, clipping or fit bounds.
+    const contentClass='pdf-content-boundary', contentBoxes=new WeakMap();
+    // Geometry belongs to the source region, not to its translated glyphs.
+    // Store ink rectangles in layer coordinates; the existing 1px decoration
+    // is added only when drawing, so zoom and selection keep their old rules.
+    const savedFrames=new Map(),activeFrames=new Map();let sourceDocument;
+    const syncDocument=()=>{const doc=options.getDocument?.();if(doc!==sourceDocument){sourceDocument=doc;savedFrames.clear();activeFrames.clear();}};
+    const frameId=element=>(element.dataset.id||'').replace(/-replacement$/,'');
+    const frameKey=id=>{const style=options.getRegionStyle?.(id);if(!style)return 'null';const values=['frame','fontSize','lineHeight','letterSpacing','wordSpacing','positionBaseline','verticalCenter','manualSize','choicePrefixWidth','choicePrefixText'].map(key=>style[key]??null);if(Number.isFinite(style.boundaryInkWidth))values.push(style.boundaryInkWidth,style.boundaryInkOffset||0);if(Number.isFinite(style.boundaryInkHeight))values.push(style.boundaryInkHeight,style.boundaryInkTop||0);return JSON.stringify(values);};
+    const normalizedFrame=(ink,area)=>[(ink.left-area.left)/area.width,(ink.top-area.top)/area.height,(ink.right-ink.left)/area.width,(ink.bottom-ink.top)/area.height];
+    const screenFrame=(frame,area)=>({left:area.left+frame[0]*area.width,top:area.top+frame[1]*area.height,right:area.left+(frame[0]+frame[2])*area.width,bottom:area.top+(frame[1]+frame[3])*area.height});
+    const rememberFrame=(id,key,frame)=>{if(!savedFrames.has(id))savedFrames.set(id,new Map());savedFrames.get(id).set(key,frame.slice());};
+    const freezeFrames=()=>{syncDocument();for(const [id,{key,frame}]of activeFrames)if(key===frameKey(id))rememberFrame(id,key,frame);};
+    const frameSnapshot=()=>{syncDocument();return [...activeFrames].map(([id,{key,frame}])=>[id,{key,frame:frame.slice()}]);};
+    const restoreFrames=rows=>{syncDocument();savedFrames.clear();activeFrames.clear();for(const [id,value]of rows||[]){rememberFrame(id,value.key,value.frame);activeFrames.set(id,{key:value.key,frame:value.frame.slice()});}};
+
+    const formatWidth=(element,scale)=>{
+      syncDocument();
+      const active=activeFrames.get(frameId(element)),layer=element.closest('.textLayer,.annotationLayer');
+      if(!active||!layer||!(scale>0))return {};
+      const ink=screenFrame(active.frame,layer.getBoundingClientRect()),raw=element.getBoundingClientRect();
+      return {boundaryInkWidth:(ink.right-ink.left)/scale,boundaryInkOffset:(ink.left-raw.left)/scale,boundaryInkHeight:(ink.bottom-ink.top)/scale,boundaryInkTop:(ink.top-raw.top)/scale};
+    };
+
+    // Resize the displayed boundary by the same axis delta as the model.
+    // Keep its existing glyph insets; switching to the DOM line box changes
+    // the untouched axis on the first manual resize.
+    const resizeFrame=(element,before,after,scale)=>{
+      syncDocument();
+      const id=frameId(element),active=activeFrames.get(id),layer=element.closest('.textLayer,.annotationLayer');
+      if(!active||!layer||!(scale>0))return;
+      const area=layer.getBoundingClientRect();if(!(area.width>0&&area.height>0))return;
+      const match=/^matrix\(([^)]+)\)$/.exec(view.getComputedStyle(element).transform||'');
+      const m=match?match[1].split(',').map(Number):[1,0,0,1];
+      const dw=(after.width-before.width)*scale,dh=(after.height-before.height)*scale;
+      if(!m.slice(0,4).every(Number.isFinite)||!Number.isFinite(dw+dh))return;
+      const ink=screenFrame(active.frame,area);
+      ink.left+=Math.min(0,m[0])*dw+Math.min(0,m[2])*dh;
+      ink.right+=Math.max(0,m[0])*dw+Math.max(0,m[2])*dh;
+      ink.top+=Math.min(0,m[1])*dw+Math.min(0,m[3])*dh;
+      ink.bottom+=Math.max(0,m[1])*dw+Math.max(0,m[3])*dh;
+      if(!(ink.right>ink.left&&ink.bottom>ink.top))return;
+      const key=frameKey(id),frame=normalizedFrame(ink,area);
+      rememberFrame(id,key,frame);activeFrames.set(id,{key,frame});
+    };
+
+    // Translate the current visible frame with the text, retaining its insets.
+    const moveFrame=(element,dx,dy)=>{
+      syncDocument();
+      const id=frameId(element),active=activeFrames.get(id),layer=element.closest('.textLayer,.annotationLayer');
+      if(!active||!layer||!Number.isFinite(dx)||!Number.isFinite(dy))return;
+      const area=layer.getBoundingClientRect();if(!(area.width>0&&area.height>0))return;
+      const frame=active.frame.slice();frame[0]+=dx/area.width;frame[1]+=dy/area.height;
+      const key=frameKey(id);rememberFrame(id,key,frame);activeFrames.set(id,{key,frame});
+    };
+
+    const canvasBounds=(page,bounds)=>{
+      const canvas=page.querySelector('.canvasWrapper canvas'),image=canvas&&canvasInk.get(canvas);
+      if(!image)return bounds;
+      const area=canvas.getBoundingClientRect(),sx=image.width/area.width,sy=image.height/area.height;
+      const x0=Math.max(0,Math.floor((bounds.left-area.left)*sx)),x1=Math.min(image.width,Math.ceil((bounds.right-area.left)*sx));
+      const y0=Math.max(0,Math.floor((bounds.top-area.top)*sy)),y1=Math.min(image.height,Math.ceil((bounds.bottom-area.top)*sy));
+      if(x1<=x0||y1<=y0)return bounds;
+      const rows=[],columns=new Uint32Array(x1-x0);
+      for(let y=y0;y<y1;y++){
+        const xs=[];
+        for(let x=x0;x<x1;x++){
+          const at=(y*image.width+x)*4,d=image.data;
+          if(d[at+3]>128&&Math.min(d[at],d[at+1],d[at+2])<156&&(Math.max(d[at],d[at+1],d[at+2])<210||Math.min(d[at],d[at+1],d[at+2])<100))xs.push(x);
+        }
+        // Exclude table rules, which are not part of a text boundary.
+        if(xs.length>=(x1-x0)*.94)continue;
+        rows.push([y,xs]);for(const x of xs)columns[x-x0]++;
+      }
+      let l=Infinity,r=-Infinity,t=Infinity,b=-Infinity;
+      for(const [y,xs]of rows)for(const x of xs){
+        if(columns[x-x0]>=(y1-y0)*.94)continue;
+        l=Math.min(l,x);r=Math.max(r,x+1);t=Math.min(t,y);b=Math.max(b,y+1);
+      }
+      return Number.isFinite(l)?{left:area.left+l/sx,right:area.left+r/sx,top:area.top+t/sy,bottom:area.top+b/sy}:bounds;
+    };
+    const layoutInk=(element,layout,scale)=>{
+      if(!layout?.lineInk||!Number.isFinite(layout.baselineOffset))return null;
+      const rect=element.getBoundingClientRect(),inset=layout.paintInsetLeft||0;
+      const width=layout.width-inset;
+      let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+      const add=(box,x,baseline)=>{
+        if(!(box?.ascent+box?.descent>0))return;
+        left=Math.min(left,x+(box.left??0));right=Math.max(right,x+(box.right??box.advance));
+        top=Math.min(top,baseline-box.ascent);bottom=Math.max(bottom,baseline+box.descent);
+      };
+      layout.lineInk.forEach((box,index)=>{
+        const shift=layout.alignment==='center'?(width-box.advance)/2:layout.alignment==='right'?width-box.advance:0;
+        add(box,inset+shift,layout.baselineOffset+index*layout.lineHeight);
+      });
+      if(layout.prefixText||layout.choiceGlyph){
+        const css=view.getComputedStyle(element);
+        metrics.font=[css.fontStyle,css.fontWeight,css.fontSize,css.fontFamily].join(' ');
+        metrics.textBaseline='alphabetic';metrics.textAlign='left';
+        const m=metrics.measureText(layout.prefixText||layout.choiceGlyph.symbol);
+        add({left:-m.actualBoundingBoxLeft/scale,right:m.actualBoundingBoxRight/scale,ascent:m.actualBoundingBoxAscent/scale,descent:m.actualBoundingBoxDescent/scale},0,layout.baselineOffset);
+      }
+      if(!Number.isFinite(left+right+top+bottom))return null;
+      // Match the existing paint clip, including ellipsized red frames.
+      if(layout.clip){left=Math.max(0,left);right=Math.min(layout.width,right);if(!Number.isFinite(options.getRegionStyle?.(frameId(element))?.boundaryInkWidth)){top=Math.max(0,top);bottom=Math.min(layout.height,bottom);}}
+      return {left:rect.left+left*scale,right:rect.left+right*scale,top:rect.top+top*scale,bottom:rect.top+bottom*scale};
+    };
+    const containSmallOverhang=(frame,ink,tolerance=8)=>{
+      const out={...frame},width=frame.right-frame.left,height=frame.bottom-frame.top;
+      for(const [start,end,length]of [['left','right',width]]){
+        if(ink[end]-ink[start]>length+.01)continue;
+        const shift=ink[start]<out[start]-1?ink[start]-out[start]:ink[end]>out[end]+1?ink[end]-out[end]:0;
+        if(Math.abs(shift)<=tolerance){out[start]+=shift;out[end]+=shift;}
+      }
+      return out;
+    };
+    const separateDisplayFrames=entries=>{
+      for(let i=0;i<entries.length;i++)for(let j=i+1;j<entries.length;j++){
+        const a=entries[i],b=entries[j];
+        if(a.layer!==b.layer||a.hidden||b.hidden||a.manual||b.manual||a.singleRow===false||b.singleRow===false)continue;
+        const x=Math.min(a.ink.right,b.ink.right)-Math.max(a.ink.left,b.ink.left);
+        const y=Math.min(a.ink.bottom,b.ink.bottom)-Math.max(a.ink.top,b.ink.top);
+        if(x<=-4||y<=-4)continue;
+        const ac=(a.slot.top+a.slot.bottom)/2,bc=(b.slot.top+b.slot.bottom)/2;
+        if(Math.abs(ac-bc)>Math.min(a.slot.height||a.slot.bottom-a.slot.top,b.slot.height||b.slot.bottom-b.slot.top)*.45&&x>0){
+          const [upper,lower]=ac<bc?[a,b]:[b,a],cut=(ac+bc)/2;
+          if(cut-upper.ink.top>upper.pad+.5&&lower.ink.bottom-cut>lower.pad+.5){upper.ink.bottom=Math.min(upper.ink.bottom,cut-upper.pad-.5);lower.ink.top=Math.max(lower.ink.top,cut+lower.pad+.5);}
+        }
+      }
+    };
+    // Dense option rows can have less than four pixels between their ink.
+    // Use only the available decorative padding, never crop trailing strokes.
+    const separateSuffixStrokes=entries=>{
+      const trims=new Map(),trim=entry=>{if(!trims.has(entry))trims.set(entry,{top:0,bottom:0});return trims.get(entry);};
+      for(let i=0;i<entries.length;i++)for(let j=i+1;j<entries.length;j++){
+        const a=entries[i],b=entries[j];
+        if(!(a.completeSuffix||b.completeSuffix)||a.layer!==b.layer||a.hidden||b.hidden||a.manual||b.manual||a.singleRow===false||b.singleRow===false)continue;
+        if(Math.min(a.ink.right,b.ink.right)<=Math.max(a.ink.left,b.ink.left))continue;
+        const ac=(a.slot.top+a.slot.bottom)/2,bc=(b.slot.top+b.slot.bottom)/2;
+        if(Math.abs(ac-bc)<=Math.min(a.slot.height||a.slot.bottom-a.slot.top,b.slot.height||b.slot.bottom-b.slot.top)*.45)continue;
+        const [upper,lower]=ac<bc?[a,b]:[b,a];
+        // Base decoration is 2px (1px stroke + 1px space), independent of selection.
+        const missing=.1-(lower.ink.top-upper.ink.bottom-4);
+        if(missing<=0)continue;
+        const u=trim(upper),l=trim(lower),roomAbove=.9-u.bottom,roomBelow=.9-l.top;
+        if(missing>roomAbove+roomBelow)continue;
+        const below=Math.min(missing-Math.min(missing/2,roomAbove),roomBelow),above=missing-below;
+        upper.ink.bottom-=above;lower.ink.top+=below;u.bottom+=above;l.top+=below;
+      }
+    };
+    const drawContentFrames=(scope,framesByPage,captureNative=false)=>{
+      syncDocument();
+      const active=new Set(),entries=[];
+      for(const element of scope.querySelectorAll('.textLayer [data-id],.annotationLayer .element-json-replacement')){
+        const layer=element.closest('.textLayer,.annotationLayer'),page=element.closest('.page'),id=frameId(element),style=options.getRegionStyle?.(id);
+        const locked=Number.isFinite(style?.boundaryInkWidth)&&style.boundaryInkWidth>0&&Number.isFinite(style?.boundaryInkHeight)&&style.boundaryInkHeight>0;
+        const parent=element.parentElement?.closest('[data-id]'),parentStyle=parent&&options.getRegionStyle?.(frameId(parent));
+        if(Number.isFinite(parentStyle?.boundaryInkWidth)&&Number.isFinite(parentStyle?.boundaryInkHeight))continue;
+        if(!layer||!page||(!element.textContent.trim()&&!locked)||element.dataset.coveredRequiredStar==='1'||(!locked&&element.querySelector('[data-id]')))continue;
+        const css=view.getComputedStyle(element),rect=element.getBoundingClientRect();
+        if(css.display==='none'||(!captureNative&&css.visibility==='hidden')||rect.width<=0||rect.height<=0)continue;
+        const layout=options.getLayout?.(element),scale=options.getScale?.(Number(page.dataset.pageNumber))||1;
+        const native=!element.matches('.is-json-replaced,.element-json-replacement,[data-json-replacement]');
+        const sourceText=element.dataset.jsonOriginalText??element.textContent;
+        const completeSuffix=/_+\s*$/u.test(sourceText);
+        let ink=locked?{left:rect.left+(style.boundaryInkOffset||0)*scale,right:rect.left+((style.boundaryInkOffset||0)+style.boundaryInkWidth)*scale,top:rect.top+(style.boundaryInkTop||0)*scale,bottom:rect.top+((style.boundaryInkTop||0)+style.boundaryInkHeight)*scale}:layoutInk(element,layout,scale);
+        if(!ink){
+          const f=(framesByPage.get(page)||[]).find(f=>f.span===element);
+          const bounds=f?.wanted||rect;
+          ink=canvasBounds(page,bounds);
+          // Extend only the trailing strokes, keeping the measured row top.
+          // A wider probe can also see descenders from the preceding row.
+          if(native&&completeSuffix){
+            const tail=canvasBounds(page,{...bounds,right:Math.max(bounds.right,rect.right),bottom:Math.max(bounds.bottom,rect.bottom)});
+            ink={...ink,right:Math.max(ink.right,tail.right),bottom:Math.max(ink.bottom,tail.bottom)};
+          }
+        }
+        if(!(ink.right>ink.left&&ink.bottom>ink.top))continue;
+        const area=layer.getBoundingClientRect(),key=frameKey(id);
+        // Reserve the original horizontal advance before locking JSON frames.
+        // Replacement glyphs and ellipses may use the source's side bearings.
+        if(native&&/\p{L}|\p{N}/u.test(sourceText)&&sourceText.trimEnd()===sourceText)ink.right=Math.max(ink.right,rect.right);
+        // Capture new pages before JSON touches their text, even while the
+        // pending-preview flag hides the text layer. Do not recapture ellipses.
+        if(native&&key==='null'&&(!options.hasImported?.()||!savedFrames.get(id)?.has(key)))rememberFrame(id,key,normalizedFrame(ink,area));
+        let saved=savedFrames.get(id)?.get(key);
+        if(!saved&&id.includes('-a-')&&key==='null'){
+          const parts=(options.getSourceIds?.(id)||[]).map(id=>savedFrames.get(id)?.get('null')).filter(Boolean);
+          if(parts.length){const l=Math.min(...parts.map(f=>f[0])),t=Math.min(...parts.map(f=>f[1])),r=Math.max(...parts.map(f=>f[0]+f[2])),b=Math.max(...parts.map(f=>f[1]+f[3]));saved=[l,t,r-l,b-t];rememberFrame(id,key,saved);}
+        }
+        const actualInk={...ink},manual=!!(style?.manualSize||layout?.manualSize);
+        if(saved)ink=screenFrame(saved,area);
+        if(manual&&!saved)ink={left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom};
+        if(!saved&&Number.isFinite(style?.boundaryInkWidth)&&style.boundaryInkWidth>0){const left=rect.left+(style.boundaryInkOffset||0)*scale;ink={...ink,left,right:left+style.boundaryInkWidth*scale};}
+        if(!saved&&Number.isFinite(style?.boundaryInkHeight)&&style.boundaryInkHeight>0){const top=rect.top+(style.boundaryInkTop||0)*scale;ink={...ink,top,bottom:top+style.boundaryInkHeight*scale};}
+        let slot=rect;
+        if(!style&&element.dataset.jsonOriginalLayout){try{const o=JSON.parse(element.dataset.jsonOriginalLayout);slot=screenFrame([o.left,o.top,o.width,o.height],area);}catch{}}
+        element.dataset.contentFrame=JSON.stringify([ink.left-rect.left-2,ink.top-rect.top-2,ink.right-ink.left+4,ink.bottom-ink.top+4]);
+        activeFrames.set(id,{key,frame:normalizedFrame(ink,area)});
+        let box=contentBoxes.get(element);
+        if(!box?.isConnected){box=root.ownerDocument.createElement('div');box.className=contentClass;box.setAttribute('aria-hidden','true');box.dataset.forId=element.dataset.id;layer.append(box);contentBoxes.set(element,box);}
+        active.add(box);element.dataset.contentBoundary='1';
+        const selected=element.dataset.regionSelected==='1';
+        const stroke=selected?2:1,pad=1+stroke;
+        const color=element.dataset.textOverflow==='1'?'#ef4444':css.getPropertyValue('--region-frame-color').trim()||(element.matches('.is-merged')?'#059669':'#2563eb');
+        const hidden=element.dataset.regionOverlayDragging==='1'||element.dataset.regionGroupActive==='1'||element.dataset.regionKeyboardActive==='1'||element.dataset.formBoundaryMember==='1';
+        const singleRow=!style?.moveOnly&&!Number.isFinite(style?.boundaryInkWidth)&&!element.matches('.is-merged')&&layout?.singleLine!==false&&(slot.height||slot.bottom-slot.top)<=(parseFloat(css.fontSize)||12)*1.6;
+        entries.push({element,layer,area,ink,actualInk,saved,slot,manual,hidden,singleRow,selected,stroke,pad,color,box,id,key,completeSuffix});
+      }
+      const suffixBounds=new Map(entries.filter(e=>e.completeSuffix).map(e=>[e,e.ink.bottom]));
+      separateDisplayFrames(entries);
+      for(const [entry,bottom]of suffixBounds)entry.ink.bottom=Math.max(entry.ink.bottom,bottom);
+      separateSuffixStrokes(entries);
+      for(const entry of entries)if(entry.saved&&!entry.manual&&!options.getRegionStyle?.(entry.id)?.moveOnly&&!Number.isFinite(options.getRegionStyle?.(entry.id)?.boundaryInkHeight))entry.ink=containSmallOverhang(entry.ink,entry.actualInk);
+      for(const {element,area,ink,hidden,selected,stroke,pad,color,box,id,key}of entries){
+        element.dataset.contentFrame=JSON.stringify([ink.left-element.getBoundingClientRect().left-2,ink.top-element.getBoundingClientRect().top-2,ink.right-ink.left+4,ink.bottom-ink.top+4]);
+        activeFrames.set(id,{key,frame:normalizedFrame(ink,area)});
+        const values={left:(ink.left-area.left-pad)/area.width*100+'%',top:(ink.top-area.top-pad)/area.height*100+'%',width:(ink.right-ink.left+2*pad)/area.width*100+'%',height:(ink.bottom-ink.top+2*pad)/area.height*100+'%',borderColor:color,borderWidth:stroke+'px',borderStyle:element.dataset.regionOverlayActive==='1'&&!selected?'dashed':'solid',visibility:hidden?'hidden':'visible'};
+        for(const [key,value]of Object.entries(values))if(box.style[key]!==value)box.style[key]=value;
+        box._ink=ink;
+      }
+      scope.querySelectorAll('.'+contentClass).forEach(box=>{if(!active.has(box))box.remove();});
+      scope.querySelectorAll('.textLayer').forEach(layer=>{
+        const area=layer.getBoundingClientRect();
+        for(const group of layer.querySelectorAll(':scope > .'+drawingClass)){
+          const old=group.getBoundingClientRect();
+          const members=[...layer.querySelectorAll('[data-form-boundary-member]')].map(e=>contentBoxes.get(e)?._ink).filter(b=>b&&b.left<old.right&&b.right>old.left&&b.top<old.bottom&&b.bottom>old.top);
+          if(!members.length)continue;
+          const l=Math.min(...members.map(b=>b.left))-2,t=Math.min(...members.map(b=>b.top))-2,r=Math.max(...members.map(b=>b.right))+2,b=Math.max(...members.map(b=>b.bottom))+2;
+          Object.assign(group.style,{left:(l-area.left)/area.width*100+'%',top:(t-area.top)/area.height*100+'%',width:(r-l)/area.width*100+'%',height:(b-t)/area.height*100+'%'});
+        }
+      });
+    };
+    const scan=(scope=root,captureNative=false)=>{
       if(!scope.isConnected)return;
       const mergeFrames=new Map(), pageFrames=new Map();
       for(const span of scope.querySelectorAll('span')){
@@ -344,6 +578,7 @@
         const page=layer.closest('.page');
         scanFormFields(layer,pageFrames.get(page),obstaclesByPage.get(page)||[]);
       });
+      drawContentFrames(scope,pageFrames,captureNative);
     };
     const schedule=target=>{
       const element=target?.nodeType===3?target.parentElement:target,page=element?.closest?.('.page');
@@ -352,10 +587,11 @@
       timer=setTimeout(()=>{timer=null;if(all)scan();else dirty.forEach(scan);dirty.clear();all=false;},0);
     };
     const observer=new MutationObserver(changes=>{for(const change of changes){
-      if(change.type==='childList'&&[...change.addedNodes,...change.removedNodes].every(node=>node.classList?.contains(drawingClass)))continue;
+      if(change.type==='childList'&&[...change.addedNodes,...change.removedNodes].every(node=>(node.classList?.contains(drawingClass)||node.classList?.contains(contentClass))))continue;
+      if(change.target.classList?.contains(contentClass)||change.target.classList?.contains(drawingClass))continue;
       schedule(change.target);
     }});
-    observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','data-merge-span','data-pdf-advance-em','data-text-overflow','data-source-appearance','data-original-lines']});
+    observer.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['style','data-region-selected','data-region-overlay-active','data-region-overlay-dragging','data-region-group-active','data-region-keyboard-active','data-pdf-preview','class','data-merge-span','data-pdf-advance-em','data-text-overflow','data-source-appearance','data-original-lines']});
     scan();
-    return Object.freeze({refresh:(page=root)=>scan(page),destroy(){observer.disconnect();clearTimeout(timer);dirty.clear();root.querySelectorAll('.'+drawingClass).forEach(box=>box.remove());root.querySelectorAll('[data-span-boundary],[data-covered-required-star],[data-form-boundary-member]').forEach(span=>{delete span.dataset.spanBoundary;delete span.dataset.coveredRequiredStar;delete span.dataset.formBoundaryMember;maskMergeOverlap(span,{},1,1,[]);props.forEach(side=>span.style.removeProperty('--glyph-frame-'+side));});}});
+    return Object.freeze({formatWidth,resize:resizeFrame,move:moveFrame,rect:element=>contentBoxes.get(element)?.isConnected?contentBoxes.get(element).getBoundingClientRect():null,refresh:(page=root)=>scan(page),capture:(page=root)=>{syncDocument();if([...page.querySelectorAll('.textLayer [data-id]')].some(el=>!el.matches('.is-json-replaced,[data-json-replacement]')&&!savedFrames.get(frameId(el))?.has(frameKey(frameId(el)))))scan(page,true);},freeze:freezeFrames,snapshot:frameSnapshot,restore:restoreFrames,destroy(){observer.disconnect();clearTimeout(timer);dirty.clear();root.querySelectorAll('.'+drawingClass+',.'+contentClass).forEach(box=>box.remove());root.querySelectorAll('[data-content-boundary]').forEach(span=>{delete span.dataset.contentBoundary;delete span.dataset.contentFrame;});root.querySelectorAll('[data-span-boundary],[data-covered-required-star],[data-form-boundary-member]').forEach(span=>{delete span.dataset.spanBoundary;delete span.dataset.coveredRequiredStar;delete span.dataset.formBoundaryMember;maskMergeOverlap(span,{},1,1,[]);props.forEach(side=>span.style.removeProperty('--glyph-frame-'+side));});}});
   }});

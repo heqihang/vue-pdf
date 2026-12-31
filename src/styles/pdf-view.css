@@ -713,6 +713,12 @@
 
         .batch-review-panel button { padding:7px 12px; border:1px solid #ced7e3; border-radius:6px; background:#f4f7fb; color:#182235; cursor:pointer; }.batch-review-panel [data-confirm] { background:#2878ed; color:white; border-color:#2878ed; }.batch-review-panel button:disabled { opacity:.45; cursor:default; }
         .batch-review-highlights { pointer-events:none; }.batch-review-highlight { position:fixed; box-sizing:border-box; box-shadow:inset 0 0 0 1px #ad6b18; background:rgb(245 158 11 / 13%); pointer-events:none; z-index:1; }
+
+        .batch-review-list .batch-review-row[data-source="true"] { border:2px solid #059669; background:#ecfdf5; }
+        .batch-review-list .batch-review-row[data-ignored="true"] { border-style:dashed; background:#f1f5f9; color:#64748b; }
+        .batch-review-highlight[data-source="true"] { box-shadow:inset 0 0 0 2px #059669; background:rgb(16 185 129 / 12%); }
+        dialog.smart-process-modal { max-width:none; max-height:none; width:100vw; height:100dvh; margin:0; padding:0; border:0; }
+        dialog.smart-process-modal::backdrop { background:transparent; }
         @media print { .pdf-batch-review { display:none !important; } }
         .pdf-region-marquee { position:fixed; z-index:10990; pointer-events:none; box-sizing:border-box; border:1px solid #2878ed; background:rgb(40 120 237 / 10%); }
         .pdf-region-marquee[hidden] { display:none; }
@@ -892,3 +898,11 @@
 .pdf-outline-error:not(:empty), .pdf-outline-content p { font-size: 13px; padding: 8px; }
 #pdfOutlineToggle[hidden] { display: none; }
 #pdfOutlineToggle[aria-expanded="true"] { background: #3a5271; }
+
+        /* Display-only ink frames: 1px clear space on each side, independent of color. */
+        .pdf-content-boundary { display:none; position:absolute; pointer-events:none; box-sizing:border-box; z-index:24; border:1px solid #2563eb; }
+        .viewerContainer.show-span-boundaries .pdf-content-boundary { display:block; }
+        #viewer.pdfViewer .page [data-content-boundary="1"] { outline:none !important; border-color:transparent !important; }
+        #viewer.pdfViewer .page [data-content-boundary="1"]::after { display:none !important; }
+        .viewerContainer:is(.merge-mode,.unmerge-mode) .pdf-content-boundary { display:none; }
+        @media print { .pdf-content-boundary { display:none !important; } }
